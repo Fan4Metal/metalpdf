@@ -41,6 +41,8 @@ mod layout;
 mod pdf3d;
 mod pdfium;
 mod pixels;
+#[allow(dead_code)]
+mod prc;
 mod placement;
 mod print;
 mod search;
