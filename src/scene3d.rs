@@ -1,8 +1,10 @@
 //! A 3D scene as the 3D artwork of a PDF is drawn: meshes (vertices with
 //! normals and, maybe, colours; triangles grouped by material slot),
 //! materials, and a tree of nodes that place the meshes. Format-neutral:
-//! the PRC reader builds it (`prc::scene`), the U3D one will. Matrices are
+//! the PRC reader builds it (`prc::scene`), and the U3D one (`u3d`). Matrices are
 //! 4 × 4, column-major, for column vectors (OpenGL's convention).
+
+use std::collections::HashMap;
 
 pub type Mat4 = [f32; 16];
 
@@ -157,6 +159,147 @@ impl Scene {
     }
 }
 
+/// Most groups of triangles with a normal of their own at a point.
+const MAX_NORMALS_PER_POINT: usize = 16;
+
+/// The mesh of triangles given corner by corner: corners that agree on
+/// point, normal and colour (RGBA, red in the low byte) are one vertex,
+/// corners without a normal (`-1`) get a calculated one, triangles are
+/// grouped by slot (`0..=slot_styles`).
+#[allow(clippy::too_many_arguments)]
+pub fn emit(points: &[[f64; 3]], normals: &[[f64; 3]], corner_point: &[u32], corner_normal: &mut [i64], corner_color: &[Option<u32>], triangle_slot: &[u32], slot_styles: usize, crease_angle: f64, any_color: bool) -> Mesh {
+    let calculated = if corner_normal.iter().any(|&n| n < 0) { calculate_normals(points, corner_point, corner_normal, normals.len(), crease_angle) } else { Vec::new() };
+    let triangle_count = triangle_slot.len();
+    let slot_count = slot_styles + 1;
+    let mut slot_start = vec![0u32; slot_count + 1];
+    for &s in triangle_slot {
+        slot_start[s as usize + 1] += 3;
+    }
+    for s in 0..slot_count {
+        slot_start[s + 1] += slot_start[s];
+    }
+    let mut cursor: Vec<u32> = slot_start[..slot_count].to_vec();
+    let mut indices = vec![0u32; triangle_count * 3];
+    let mut unify: HashMap<(u32, i64, Option<u32>), u32> = HashMap::new();
+    let mut mesh = Mesh::default();
+    let finite = |v: f64| if v.is_finite() { v as f32 } else { 0.0 };
+    for (t, &slot) in triangle_slot.iter().enumerate() {
+        let s = slot as usize;
+        for k in 0..3 {
+            let c = t * 3 + k;
+            let key = (corner_point[c], corner_normal[c], corner_color[c]);
+            let next = mesh.positions.len() as u32;
+            let v = *unify.entry(key).or_insert_with(|| {
+                let p = points[corner_point[c] as usize];
+                mesh.positions.push([finite(p[0]), finite(p[1]), finite(p[2])]);
+                let n = corner_normal[c];
+                let normal = if (n as usize) < normals.len() {
+                    let v = normals[n as usize];
+                    [finite(v[0]), finite(v[1]), finite(v[2])]
+                } else {
+                    calculated.get(n as usize - normals.len()).copied().unwrap_or([0.0, 0.0, 1.0])
+                };
+                mesh.normals.push(normal);
+                if any_color {
+                    let rgba = corner_color[c].unwrap_or(0xFFFF_FFFF);
+                    mesh.colors.push(rgba.to_le_bytes());
+                }
+                next
+            });
+            indices[cursor[s] as usize] = v;
+            cursor[s] += 1;
+        }
+    }
+    mesh.indices = indices;
+    for s in 0..slot_count {
+        if slot_start[s + 1] > slot_start[s] {
+            mesh.parts.push(Part { start: slot_start[s], count: slot_start[s + 1] - slot_start[s], slot: s as u32 });
+        }
+    }
+    mesh
+}
+
+/// A normal for every corner that has none: at each point the triangles
+/// go into groups within the crease angle of the group's first; a group
+/// shares one normal, the sum of its triangles' (larger ones count more).
+/// A corner's normal becomes `normal_count` plus its group's number.
+fn calculate_normals(points: &[[f64; 3]], corner_point: &[u32], corner_normal: &mut [i64], normal_count: usize, crease_angle: f64) -> Vec<[f32; 3]> {
+    // An angle in degrees, sometimes: nothing sensible is past a half turn in radians.
+    let mut angle = if crease_angle.is_finite() && crease_angle > 0.0 { crease_angle } else { 0.0 };
+    if angle > std::f64::consts::PI {
+        angle *= std::f64::consts::PI / 180.0;
+    }
+    let cosine = angle.min(std::f64::consts::PI).cos() as f32;
+    let point = |i: u32| {
+        let p = points[i as usize];
+        [p[0] as f32, p[1] as f32, p[2] as f32]
+    };
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let triangles = corner_point.len() / 3;
+    let mut weighted = Vec::with_capacity(triangles);
+    let mut unit = Vec::with_capacity(triangles);
+    for t in 0..triangles {
+        let p0 = point(corner_point[t * 3]);
+        let (a, b) = (sub(point(corner_point[t * 3 + 1]), p0), sub(point(corner_point[t * 3 + 2]), p0));
+        let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if len > 0.0 && len.is_finite() {
+            weighted.push(n);
+            unit.push([n[0] / len, n[1] / len, n[2] / len]);
+        } else {
+            weighted.push([0.0; 3]);
+            unit.push([0.0; 3]);
+        }
+    }
+    // The corners at each point.
+    let mut by_point: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (c, &p) in corner_point.iter().enumerate() {
+        if corner_normal[c] < 0 {
+            by_point.entry(p).or_default().push(c);
+        }
+    }
+    let mut keys: Vec<u32> = by_point.keys().copied().collect();
+    keys.sort_unstable();
+    let mut result: Vec<[f32; 3]> = Vec::new();
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    for p in keys {
+        let mut leaders: Vec<[f32; 3]> = Vec::new();
+        let mut sums: Vec<[f32; 3]> = Vec::new();
+        let mut ids: Vec<usize> = Vec::new();
+        for &c in &by_point[&p] {
+            let t = c / 3;
+            let u = unit[t];
+            let mut best = None;
+            let mut best_dot = -2.0f32;
+            for (g, l) in leaders.iter().enumerate() {
+                let d = dot(*l, u);
+                if d > best_dot {
+                    best_dot = d;
+                    best = Some(g);
+                }
+            }
+            let g = match best {
+                Some(g) if !(best_dot < cosine && leaders.len() < MAX_NORMALS_PER_POINT) => g,
+                _ => {
+                    leaders.push(u);
+                    sums.push([0.0; 3]);
+                    ids.push(result.len() + ids.len());
+                    leaders.len() - 1
+                }
+            };
+            let w = weighted[t];
+            sums[g] = [sums[g][0] + w[0], sums[g][1] + w[1], sums[g][2] + w[2]];
+            corner_normal[c] = (normal_count + ids[g]) as i64;
+        }
+        for g in 0..leaders.len() {
+            let s = sums[g];
+            let len = dot(s, s).sqrt();
+            result.push(if len > 0.0 && len.is_finite() { [s[0] / len, s[1] / len, s[2] / len] } else { leaders[g] });
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +324,26 @@ mod tests {
         let w = scene.world_matrices();
         assert_eq!(transform_point(&w[1], [1.0, 0.0, 0.0]), [4.0, 0.0, 0.0]);
         assert_eq!(scene.shown(), vec![true, false]);
+    }
+
+    #[test]
+    fn a_square_of_two_triangles_gets_shared_normals() {
+        let points = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        let corners = [0, 1, 2, 0, 2, 3];
+        let mut normals = [-1i64; 6];
+        let mesh = emit(&points, &[], &corners, &mut normals, &[None; 6], &[0, 0], 0, 0.5, false);
+        assert_eq!(mesh.positions.len(), 4, "corners at a point share one vertex");
+        assert!(mesh.normals.iter().all(|n| (n[2] - 1.0).abs() < 1e-6));
+        assert_eq!(mesh.parts, vec![Part { start: 0, count: 6, slot: 0 }]);
+    }
+
+    #[test]
+    fn a_fold_sharper_than_the_crease_angle_splits_the_normals() {
+        // Two triangles at a right angle along the edge 0–1.
+        let points = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let corners = [0, 1, 2, 1, 0, 3];
+        let mut normals = [-1i64; 6];
+        let mesh = emit(&points, &[], &corners, &mut normals, &[None; 6], &[0, 0], 0, 0.5, false);
+        assert_eq!(mesh.positions.len(), 6, "the shared edge's points get a vertex a side");
     }
 }
