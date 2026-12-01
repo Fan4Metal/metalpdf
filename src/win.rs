@@ -126,7 +126,7 @@ pub fn cursor_pos(hwnd: isize) -> Option<[f32; 2]> {
 
 /// HTTPS GET of `path` on `host` (see [`https_stream`]), the body kept in
 /// memory and refused past `limit` bytes. Returns the status code and the
-/// body, which is empty unless the status is 200.
+/// body.
 pub fn https_get(
     host: &str,
     path: &str,
@@ -149,10 +149,11 @@ pub fn https_get(
 /// HTTPS GET of `path` on `host` through WinHTTP, which brings the system's
 /// TLS and proxy settings (no HTTP crate) and follows redirects (a release
 /// file on github.com is served from another host); `headers` are extra
-/// request lines joined with `\r\n`. Returns the status code; the body is
-/// handed to `body` piece by piece only when it is 200, and an error from
-/// `body` (a download cancelled) stops the transfer. Blocks for up to
-/// `timeout_ms` per step, so call it off the UI thread.
+/// request lines joined with `\r\n`. Returns the status code; the body,
+/// whatever the status, is handed to `body` piece by piece, and an error
+/// from `body` (a download cancelled) stops the transfer. Blocks for up to
+/// `timeout_ms` per step, so call it off the UI thread. The same function
+/// in every app of the family (metalamp's lyrics use it too).
 pub fn https_stream(
     host: &str,
     path: &str,
@@ -202,6 +203,13 @@ pub fn https_stream(
             null(),
             WINHTTP_FLAG_SECURE,
         ))?;
+        // Answers compressed, which WinHTTP unpacks itself (Windows 8.1
+        // and later; refused before, then asked plain): on metalamp's
+        // machine an answer of LRCLIB's of 47 KB stalled after 25 KB sent
+        // plain (HTTPS scanning on the way, it seems) until the timeout,
+        // and came whole at once compressed.
+        let unpack = WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE;
+        WinHttpSetOption(request.0, WINHTTP_OPTION_DECOMPRESSION, (&raw const unpack).cast(), size_of::<u32>() as u32);
         check(WinHttpSendRequest(
             request.0,
             headers.as_ptr(),
@@ -222,9 +230,6 @@ pub fn https_stream(
             &mut len,
             null_mut(),
         ))?;
-        if status != 200 {
-            return Ok(status);
-        }
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             let mut read = 0u32;
