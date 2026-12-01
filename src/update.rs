@@ -70,7 +70,7 @@ pub struct Release {
     pub installer: Option<Installer>,
 }
 
-/// The release's file `MetalPDF_<version>_Setup.exe`.
+/// The release's file `<FILE_STEM>_<version>_Setup.exe`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Installer {
     pub name: String,
@@ -302,7 +302,7 @@ fn installed_copy() -> bool {
 
 /// The folder the installer is downloaded to.
 fn downloads_dir() -> PathBuf {
-    std::env::temp_dir().join("metalpdf-update")
+    std::env::temp_dir().join(format!("{}-update", FILE_STEM.to_lowercase()))
 }
 
 /// The installers of earlier updates, removed at start-up off the UI
@@ -686,26 +686,30 @@ mod tests {
     #[test]
     fn reads_the_release() {
         // Shortened answer of /releases/latest, nested objects included.
-        let json = r#"{
-  "url": "https://api.github.com/repos/Fan4Metal/metalpdf/releases/1",
-  "html_url": "https://github.com/Fan4Metal/metalpdf/releases/tag/v0.4.0",
-  "author": { "login": "Fan4Metal", "html_url": "https://github.com/Fan4Metal" },
+        let json = format!(
+            r#"{{
+  "url": "https://api.github.com/repos/Fan4Metal/app/releases/1",
+  "author": {{ "login": "Fan4Metal", "html_url": "https://github.com/Fan4Metal" }},
   "tag_name" : "v0.4.0",
-  "name": "MetalPDF 0.4.0",
+  "name": "{FILE_STEM} 0.4.0",
+  "body": "Notes with \"quotes\", \\ and [links](https://example.com)",
   "assets": [
-    { "name": "MetalPDF_0.4.0_portable.zip", "size": 9000000, "digest": null },
-    { "name": "MetalPDF_0.4.0_Setup.exe", "size": 8123456,
-      "digest": "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }
+    {{ "name": "{FILE_STEM}_0.4.0_portable.zip", "size": 9000000, "digest": null,
+      "uploader": {{ "login": "Fan4Metal" }} }},
+    {{ "name": "{FILE_STEM}_0.4.0_Setup.exe", "size": 8123456,
+      "digest": "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }}
   ]
-}"#;
+}}"#
+        );
         let release = parse_release(json.as_bytes()).unwrap();
         assert_eq!(release.tag, "v0.4.0");
         let installer = release.installer.unwrap();
-        assert_eq!(installer.name, "MetalPDF_0.4.0_Setup.exe");
+        assert_eq!(installer.name, format!("{FILE_STEM}_0.4.0_Setup.exe"));
         assert_eq!(installer.size, 8_123_456);
         assert_eq!(installer.sha256.unwrap()[..4], [0xba, 0x78, 0x16, 0xbf]);
         // No installer, no digest, no assets at all.
-        let release = parse_release(br#"{"tag_name":"v1.0.0","assets":[{"name":"MetalPDF_1.0.0_Setup.exe","size":5}]}"#).unwrap();
+        let json = format!(r#"{{"tag_name":"v1.0.0","assets":[{{"name":"{FILE_STEM}_1.0.0_Setup.exe","size":5}}]}}"#);
+        let release = parse_release(json.as_bytes()).unwrap();
         assert_eq!(release.installer.unwrap().sha256, None);
         assert_eq!(parse_release(br#"{"tag_name":"v1.0.0"}"#).unwrap().installer, None);
         assert_eq!(parse_release(br#"{"tag_name":"v1.0.0","assets":[{"name":"other.exe","size":5}]}"#).unwrap().installer, None);
@@ -715,7 +719,10 @@ mod tests {
 
     #[test]
     fn parses_json() {
-        let value = parse_json(r#" { "a" : [1, -2.5e3, true, false, null, {}], "b": "x\"\\\/\né😀", "c": {"d": []} } "#).unwrap();
+        // `\u` escapes built here: é, and 😀 as a surrogate pair.
+        let u = |hex: &str| format!("{}u{hex}", '\\');
+        let text = format!(r#" {{ "a" : [1, -2.5e3, true, false, null, {{}}], "b": "x\"\\\/\n{}{}{}", "c": {{"d": []}} }} "#, u("00e9"), u("d83d"), u("de00"));
+        let value = parse_json(&text).unwrap();
         let a = value.get("a").and_then(Json::as_array).unwrap();
         assert_eq!(a[0].as_u64(), Some(1));
         assert_eq!(a[1], Json::Number("-2.5e3".into()));
@@ -724,10 +731,11 @@ mod tests {
         assert_eq!(value.get("b").and_then(Json::as_str), Some("x\"\\/\né😀"));
         assert_eq!(value.get("c").and_then(|c| c.get("d")), Some(&Json::Array(Vec::new())));
         // A lone surrogate, Russian text as it is.
-        assert_eq!(parse_json(r#""\ud83d!""#), Some(Json::Str("\u{FFFD}!".into())));
+        assert_eq!(parse_json(&format!("\"{}!\"", u("d83d"))), Some(Json::Str("\u{FFFD}!".into())));
         assert_eq!(parse_json(r#""Выпуск""#), Some(Json::Str("Выпуск".into())));
         // Not JSON.
-        for bad in ["", "{", r#"{"a" 1}"#, r#"{"a":1,}"#, "[1 2]", r#""a"#, r#""\x""#, r#""\u12""#, "tru", "{} x", "\"a\nb\""] {
+        let short = format!("\"{}\"", u("12"));
+        for bad in ["", "{", r#"{"a" 1}"#, r#"{"a":1,}"#, "[1 2]", r#""a"#, r#""\x""#, &short, "tru", "{} x", "\"a\nb\""] {
             assert_eq!(parse_json(bad), None, "{bad:?}");
         }
         assert_eq!(parse_json(&"[".repeat(100)), None);
@@ -744,10 +752,13 @@ mod tests {
 
     #[test]
     fn builds_the_download_location() {
-        assert_eq!(installer_name("v0.4.0"), "MetalPDF_0.4.0_Setup.exe");
-        let (host, path) = download_location("v0.4.0", "MetalPDF_0.4.0_Setup.exe").unwrap();
+        let name = format!("{FILE_STEM}_0.4.0_Setup.exe");
+        assert_eq!(installer_name("v0.4.0"), name);
+        let (host, path) = download_location("v0.4.0", &name).unwrap();
         assert_eq!(host, "github.com");
-        assert_eq!(path, "/Fan4Metal/metalpdf/releases/download/v0.4.0/MetalPDF_0.4.0_Setup.exe");
+        let repo = REPOSITORY.strip_prefix("https://github.com").unwrap();
+        assert!(repo.starts_with("/Fan4Metal/"), "{repo}");
+        assert_eq!(path, format!("{repo}/releases/download/v0.4.0/{name}"));
     }
 
     #[test]
