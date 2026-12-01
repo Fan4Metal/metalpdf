@@ -522,4 +522,62 @@ mod tests {
             assert_eq!(extract(&part, a).unwrap().len(), 5677);
         }
     }
+
+    /// The 3D artwork of the files in `METALPDF_3D_FILES` (`;` between
+    /// them): what is found, and whether each model becomes a scene.
+    #[test]
+    #[ignore]
+    fn the_files_named_are_surveyed() {
+        let Ok(list) = std::env::var("METALPDF_3D_FILES") else { return };
+        for path in list.split(';').filter(|s| !s.is_empty()) {
+            let path = Path::new(path);
+            eprintln!("== {}", path.display());
+            let found = match find(path) {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("   not read: {e:?}");
+                    continue;
+                }
+            };
+            for a in &found {
+                let views: Vec<_> = a.views.iter().map(|v| v.name.as_str()).collect();
+                eprintln!("   page {} {:?} {:?} {:?} rect {:?} views {views:?} rich media {}", a.page, a.name, a.format, a.activation, a.rect, a.rich_media);
+                eprintln!("   initial {:?}", a.initial);
+                let data = match extract(path, a) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("   not extracted: {e:?}");
+                        continue;
+                    }
+                };
+                eprintln!("   {} bytes, sniffed {:?}", data.len(), Format::sniff(&data));
+                if a.format == Format::Prc {
+                    match crate::prc::read(&data) {
+                        Ok(file) => {
+                            eprintln!("   sections {:?}", file.sections);
+                            eprintln!("   roots {:?}", file.model.product_occurrences.iter().map(|r| (r.root_index, r.product_occurrence_is_active)).collect::<Vec<_>>());
+                            for (i, s) in file.structures.iter().enumerate() {
+                                let kinds: Vec<_> = s.tessellation.tess.iter().map(|t| crate::prc::types::name_of(t.id_type)).collect();
+                                eprintln!("   structure {i}: {} products, {} parts, tessellations {kinds:?}", s.tree.products.len(), s.tree.parts.len());
+                                for (p, o) in s.tree.products.iter().enumerate() {
+                                    let r = &o.references_product_occurrence;
+                                    eprintln!("     product {p} {:?} part {} prototype {} external {} sons {:?} flags {:#x} behaviour {:#x}", o.base.base.base.entity_name.name, r.biased_index_part, r.biased_index_prototype, r.biased_index_external_data, r.index_child_occurrence, o.product_information.product_information_flags, o.base.graphics_content.behavior_bit_field);
+                                }
+                                for (p, part) in s.tree.parts.iter().enumerate() {
+                                    let items: Vec<_> = part.representation_items.iter().map(|it| it.data.as_ref().map(|d| format!("{:?}", std::mem::discriminant(d))).unwrap_or_default()).collect();
+                                    eprintln!("     part {p}: {} items {items:?}", part.representation_items.len());
+                                }
+                            }
+                        }
+                        Err(e) => eprintln!("   not read: {e}"),
+                    }
+                    let started = std::time::Instant::now();
+                    match crate::prc::scene_of(&data) {
+                        Ok(s) => eprintln!("   scene: {} meshes, {} nodes, {} triangles, bounds {:?}, notes {:?} ({:?})", s.meshes.len(), s.nodes.len(), s.triangle_count(), s.bounds(), s.notes, started.elapsed()),
+                        Err(e) => eprintln!("   no scene: {e:?} ({:?})", started.elapsed()),
+                    }
+                }
+            }
+        }
+    }
 }

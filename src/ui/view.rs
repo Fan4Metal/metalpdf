@@ -665,14 +665,17 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                                 if viewable && models.trusted && art.activation != crate::pdf3d::Activation::Click && !models.dismissed.contains(&k) {
                                     out.artwork_actions.push((k, ArtworkAction::Open));
                                 }
-                                if viewable {
-                                    show_button(&painter.with_clip_rect(clip), screen, over, palette);
-                                }
-                                let badge = Rect::from_min_size(screen.min + vec2(4.0, 4.0), vec2(24.0, 16.0)).intersect(screen);
+                                // In the corner, so that the poster stays in sight: a
+                                // button saying what a click does, or a "3D" badge.
+                                let lit = over && viewable;
+                                let shown_button = if viewable { show_button(&painter.with_clip_rect(clip), screen, lit, palette) } else { None };
+                                let badge = shown_button.unwrap_or_else(|| Rect::from_min_size(screen.min + vec2(4.0, 4.0), vec2(24.0, 16.0)).intersect(screen));
                                 let hint = ui.interact(badge, ui.scope_id().with(("artwork-badge", i, k)), Sense::hover());
-                                let fill = if hint.hovered() || (over && viewable) { palette.accent } else { palette.accent.gamma_multiply(0.8) };
-                                painter.rect_filled(badge, 3.0, fill);
-                                painter.text(badge.center(), egui::Align2::CENTER_CENTER, "3D", egui::FontId::proportional(11.0), Color32::WHITE);
+                                if shown_button.is_none() {
+                                    let fill = if hint.hovered() || lit { palette.accent } else { palette.accent.gamma_multiply(0.8) };
+                                    painter.rect_filled(badge, 3.0, fill);
+                                    painter.text(badge.center(), egui::Align2::CENTER_CENTER, "3D", egui::FontId::proportional(11.0), Color32::WHITE);
+                                }
                                 if hint.hovered() || (over && viewable) {
                                     painter.rect_stroke(screen, 0.0, Stroke::new(1.0, palette.accent), StrokeKind::Outside);
                                 }
@@ -1068,20 +1071,22 @@ fn swatch_item(ui: &mut Ui, n: usize, color: [f32; 3], name: &str, selected: boo
     resp.response.clicked()
 }
 
-/// The button in the middle of a 3D artwork not shown yet (a click
-/// anywhere on the artwork shows it, the button says so): a play
-/// triangle and "Show the 3D model", the triangle alone on a small artwork.
-fn show_button(painter: &egui::Painter, screen: Rect, hovered: bool, palette: &Palette) {
-    let font = egui::FontId::proportional(13.0);
+/// The button in the top left corner of a 3D artwork not shown yet (a
+/// click anywhere on the artwork shows it, the button says so; in the
+/// middle, it hid the poster's picture of the model): a play triangle and
+/// "Show the 3D model", the triangle alone on a small artwork, nothing
+/// (None) on a tiny one.
+fn show_button(painter: &egui::Painter, screen: Rect, hovered: bool, palette: &Palette) -> Option<Rect> {
+    let font = egui::FontId::proportional(12.0);
     let galley = painter.layout_no_wrap(tr!("Show the 3D model", "Показать 3D-модель").to_owned(), font, Color32::WHITE);
-    let (pad, icon, gap) = (10.0, 10.0, 7.0);
-    let height = 30.0;
+    let (pad, icon, gap) = (8.0, 8.0, 6.0);
+    let height = 22.0;
     let full = pad + icon + gap + galley.size().x + pad;
     let width = if full + 8.0 <= screen.width() { full } else { height };
     if width + 8.0 > screen.width() || height + 8.0 > screen.height() {
-        return;
+        return None;
     }
-    let button = Rect::from_center_size(screen.center(), vec2(width, height));
+    let button = Rect::from_min_size(screen.min + vec2(4.0, 4.0), vec2(width, height));
     let fill = if hovered { palette.accent } else { palette.accent.gamma_multiply(0.85) };
     painter.rect_filled(button, height / 2.0, fill);
     let left = if width == height { button.center().x - icon / 2.0 + 1.5 } else { button.min.x + pad };
@@ -1094,6 +1099,7 @@ fn show_button(painter: &egui::Painter, screen: Rect, hovered: bool, palette: &P
     if width != height {
         painter.galley(pos2(left + icon + gap, mid - galley.size().y / 2.0), galley, Color32::WHITE);
     }
+    Some(button)
 }
 
 /// Which corner of the unrotated page's box a screen corner (0 top left,
