@@ -992,13 +992,29 @@ fn model_bar(ui: &mut Ui, area: Rect, active: &mut crate::view3d::Active, art: &
         return false;
     }
     let mut used = false;
-    let bar = Rect::from_min_size(area.min + vec2(4.0, 4.0), vec2((area.width() - 8.0).max(0.0), 28.0));
+    let bar = Rect::from_min_size(area.min + vec2(6.0, 6.0), vec2((area.width() - 12.0).max(0.0), 36.0));
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
     child.set_clip_rect(area.intersect(ui.clip_rect()));
     let ui = &mut child;
-    let frame = egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(3, 2)).shadow(egui::epaint::Shadow::NONE);
+    // Square buttons with room round the icon, a fill only under the
+    // pointer or when on (the panel's own fill otherwise, which the icons
+    // cut their holes with), groups apart.
+    let frame = egui::Frame::popup(ui.style())
+        .inner_margin(egui::Margin::same(4))
+        .corner_radius(8)
+        .shadow(egui::epaint::Shadow { offset: [0, 1], blur: 6, spread: 0, color: Color32::from_black_alpha(40) });
     let shown = frame.show(ui, |ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+        let spacing = ui.spacing_mut();
+        spacing.item_spacing.x = 4.0;
+        spacing.button_padding = vec2(6.0, 6.0);
+        let visuals = ui.visuals_mut();
+        let panel = visuals.window_fill;
+        visuals.widgets.inactive.weak_bg_fill = panel;
+        visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+        for w in [&mut visuals.widgets.hovered, &mut visuals.widgets.active, &mut visuals.widgets.open] {
+            w.corner_radius = egui::CornerRadius::same(5);
+        }
+        visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(5);
         if crate::ui::icon_button(ui, Icon::Home, false, tr!("Initial view", "Исходный вид")).clicked() {
             actions.push((k, ArtworkAction::Reset));
             used = true;
@@ -1015,7 +1031,7 @@ fn model_bar(ui: &mut Ui, area: Rect, active: &mut crate::view3d::Active, art: &
                 }
             });
         }
-        ui.separator();
+        ui.add(egui::Separator::default().spacing(10.0).shrink(4.0));
         if let Some(camera) = active.camera.as_mut() {
             let perspective = camera.is_perspective();
             let tip = if perspective { tr!("Perspective projection (a click: orthographic)", "Перспективная проекция (щелчок: ортогональная)") } else { tr!("Orthographic projection (a click: perspective)", "Ортогональная проекция (щелчок: перспективная)") };
