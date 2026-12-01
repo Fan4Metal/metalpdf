@@ -448,17 +448,17 @@ fn read_scene(ctx: &egui::Context, send: Sender<ArtworkNews>, doc: DocId, index:
     let ctx = ctx.clone();
     let _ = std::thread::Builder::new().name("3D scene".into()).spawn(move || {
         let started = Instant::now();
-        let result = crate::pdf3d::extract(&path, &artwork).map_err(|e| e.to_string()).and_then(|data| match crate::pdf3d::Format::sniff(&data) {
-            crate::pdf3d::Format::Prc => {
-                let scene = crate::prc::scene_of(&data).map_err(|e| e.to_string())?;
-                if scene.triangle_count() == 0 {
-                    let why = scene.notes.join("; ");
-                    return Err(tr!(format!("nothing of the model could be shown ({why})"), format!("из модели ничего не удалось показать ({why})")));
-                }
-                Ok(scene)
+        let result = crate::pdf3d::extract(&path, &artwork).map_err(|e| e.to_string()).and_then(|data| {
+            let scene = match crate::pdf3d::Format::sniff(&data) {
+                crate::pdf3d::Format::Prc => crate::prc::scene_of(&data).map_err(|e| e.to_string())?,
+                crate::pdf3d::Format::U3d => crate::u3d::scene_of(&data).map_err(|e| e.to_string())?,
+                crate::pdf3d::Format::Unknown => return Err(tr!("the model is in a format that is not known", "модель в неизвестном формате").to_owned()),
+            };
+            if scene.triangle_count() == 0 {
+                let why = scene.notes.join("; ");
+                return Err(tr!(format!("nothing of the model could be shown ({why})"), format!("из модели ничего не удалось показать ({why})")));
             }
-            crate::pdf3d::Format::U3d => Err(tr!("U3D models are not shown yet", "модели U3D пока не показываются").to_owned()),
-            crate::pdf3d::Format::Unknown => Err(tr!("the model is in a format that is not known", "модель в неизвестном формате").to_owned()),
+            Ok(scene)
         });
         match &result {
             Ok(s) => log::debug!("3D scene of artwork {index}: {} triangles in {:.1} ms", s.triangle_count(), started.elapsed().as_secs_f64() * 1e3),

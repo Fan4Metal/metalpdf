@@ -41,6 +41,11 @@ impl Format {
         }
     }
 
+    /// Whether the viewer can show a model of this format.
+    pub fn viewable(self) -> bool {
+        matches!(self, Format::Prc | Format::U3d)
+    }
+
     /// By the data's first bytes.
     pub fn sniff(data: &[u8]) -> Format {
         if data.starts_with(b"U3D\0") {
@@ -575,6 +580,12 @@ mod tests {
                     match crate::prc::scene_of(&data) {
                         Ok(s) => eprintln!("   scene: {} meshes, {} nodes, {} triangles, bounds {:?}, notes {:?} ({:?})", s.meshes.len(), s.nodes.len(), s.triangle_count(), s.bounds(), s.notes, started.elapsed()),
                         Err(e) => eprintln!("   no scene: {e:?} ({:?})", started.elapsed()),
+                    }
+                } else if Format::sniff(&data) == Format::U3d {
+                    let started = std::time::Instant::now();
+                    match crate::u3d::scene_of(&data) {
+                        Ok(s) => eprintln!("   scene: {} meshes, {} nodes, {} triangles, bounds {:?}, notes {:?} ({:?})", s.meshes.len(), s.nodes.len(), s.triangle_count(), s.bounds(), s.notes, started.elapsed()),
+                        Err(e) => eprintln!("   no scene: {e} ({:?})", started.elapsed()),
                     }
                 }
             }

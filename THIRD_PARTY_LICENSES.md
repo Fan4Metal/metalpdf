@@ -12,7 +12,7 @@ PDFium is licensed under the **BSD 3-Clause License**; the libraries built into 
 
 ## Caly.Rendering.Scene3D and prc-rs
 
-The reader of PRC, the 3D format of CAD exports in PDF documents (`src/prc/`), is a port to Rust of the PRC reader of [Caly.Rendering.Scene3D](https://github.com/CalyPdf/Caly.Rendering.Scene3D) (C#), whose bit-level decoders, table of the PRC double encoding (`src/prc/double_table.rs`) and description of the format's structures come from [prc-rs](https://github.com/ralovich/prc-rs). Both are licensed under the MIT License:
+The readers of PRC, the 3D format of CAD exports in PDF documents (`src/prc/`), and of U3D (`src/u3d/`) are ports to Rust of the readers of [Caly.Rendering.Scene3D](https://github.com/CalyPdf/Caly.Rendering.Scene3D) (C#), whose PRC reader's bit-level decoders, table of the PRC double encoding (`src/prc/double_table.rs`) and description of the format's structures come from [prc-rs](https://github.com/ralovich/prc-rs). Both are licensed under the MIT License:
 
 > Caly.Rendering.Scene3D: Copyright (c) 2026 BobLd
 >

@@ -657,7 +657,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                             }
                             None => {
                                 let failed = models.failed.get(&k).cloned();
-                                let viewable = art.format == crate::pdf3d::Format::Prc && failed.is_none();
+                                let viewable = art.format.viewable() && failed.is_none();
                                 // Nothing is shown before the reader asks (as Acrobat
                                 // asks to trust a document's 3D content); once one
                                 // model of the document was shown, the others the file
@@ -694,7 +694,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                                     }
                                     let what = match (&failed, art.format) {
                                         (Some(reason), _) => tr!(format!("It cannot be shown: {reason}"), format!("Её не удалось показать: {reason}")),
-                                        (None, crate::pdf3d::Format::Prc) => tr!("A click shows it; it can also be saved from the context menu.", "Щелчок показывает её; из контекстного меню её можно сохранить.").to_owned(),
+                                        (None, f) if f.viewable() => tr!("A click shows it; it can also be saved from the context menu.", "Щелчок показывает её; из контекстного меню её можно сохранить.").to_owned(),
                                         _ => tr!("Viewing this format is not supported yet; the model can be saved from the context menu.", "Просмотр этого формата пока не поддерживается; модель можно сохранить из контекстного меню.").to_owned(),
                                     };
                                     ui.label(what);
@@ -784,7 +784,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                             out.artwork_actions.push((k, ArtworkAction::Close));
                             ui.close();
                         }
-                    } else if art.is_some_and(|a| a.format == crate::pdf3d::Format::Prc) && item(ui, true, tr!("Show the 3D model", "Показать 3D-модель"), "") {
+                    } else if art.is_some_and(|a| a.format.viewable()) && item(ui, true, tr!("Show the 3D model", "Показать 3D-модель"), "") {
                         models.trusted = true;
                         out.artwork_actions.push((k, ArtworkAction::Open));
                         ui.close();
