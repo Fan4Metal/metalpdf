@@ -8,7 +8,7 @@
 //! anchor and is handed to egui's scroll area each frame.
 
 use egui::scroll_area::ScrollSource;
-use egui::{Color32, CursorIcon, Event, MouseWheelUnit, PointerButton, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Color32, CursorIcon, Event, MouseWheelUnit, PointerButton, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use crate::app::{ImageDrag, ImageSel, InlineEditor, Tab};
 use crate::cache::Textures;
@@ -210,6 +210,9 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
     let mut hovered_model: Option<usize> = None;
     let mut models_focus: Option<usize> = None;
     let mut clicked_off_models = false;
+    // The model the right button was let go over: its widget takes the
+    // clicks, so the page's menu is opened from it too.
+    let mut model_menu: Option<Response> = None;
     let max_side = ui.input(|i| i.max_texture_side) as u64;
     let view = &mut tab.view;
 
@@ -598,19 +601,28 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                                 if let (crate::view3d::State::Ready(scene), Some(camera)) = (&active.state, active.camera.as_mut()) {
                                     let frame3d = crate::view3d::Frame { camera: *camera, mode: active.mode, background: active.background, headlamp: active.headlamp };
                                     painter.with_clip_rect(clip).add(crate::view3d::paint_callback(screen, active.renderer.clone(), scene.clone(), frame3d));
-                                    // Drags are the model's; clicks stay the page's (the menu).
-                                    let r = ui.interact(screen.intersect(clip), ui.scope_id().with(("artwork-3d", i, k)), Sense::drag());
+                                    // Drags and clicks are the model's; a right
+                                    // click opens the page's menu on it.
+                                    let r = ui.interact(screen.intersect(clip), ui.scope_id().with(("artwork-3d", i, k)), Sense::click_and_drag());
                                     if r.hovered() || r.dragged() {
                                         hovered_model = Some(k);
                                         ui.ctx().set_cursor_icon(if r.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab });
                                     }
-                                    if r.drag_started() || (over && response.clicked()) {
+                                    if r.drag_started() || r.clicked() {
                                         models_focus = Some(k);
+                                    }
+                                    if r.secondary_clicked() {
+                                        *menu = MenuContext::default();
+                                        menu.artwork = Some(k);
+                                        model_menu = Some(r.clone());
                                     }
                                     if r.dragged() {
                                         let d = r.drag_delta();
-                                        let shift = ui.input(|inp| inp.modifiers.shift);
-                                        if r.dragged_by(PointerButton::Primary) && !shift {
+                                        // The right button is the menu's (`menu::RightClick`
+                                        // holds its press until it is let go): the
+                                        // model moves with the middle one, or Shift or Ctrl.
+                                        let moving = ui.input(|inp| inp.modifiers.shift || inp.modifiers.ctrl);
+                                        if r.dragged_by(PointerButton::Primary) && !moving {
                                             camera.orbit(f64::from(d.x) * 0.01, f64::from(d.y) * 0.01);
                                         } else {
                                             camera.pan(f64::from(d.x), f64::from(d.y), f64::from(screen.width()), f64::from(screen.height()));
@@ -636,9 +648,15 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                             None => {
                                 let failed = models.failed.get(&k).cloned();
                                 let viewable = art.format == crate::pdf3d::Format::Prc && failed.is_none();
-                                // Shown on its own when the page opens, as the file asks.
-                                if viewable && art.activation != crate::pdf3d::Activation::Click && !models.dismissed.contains(&k) {
+                                // Nothing is shown before the reader asks (as Acrobat
+                                // asks to trust a document's 3D content); once one
+                                // model of the document was shown, the others the file
+                                // opens with their page open on their own.
+                                if viewable && models.trusted && art.activation != crate::pdf3d::Activation::Click && !models.dismissed.contains(&k) {
                                     out.artwork_actions.push((k, ArtworkAction::Open));
+                                }
+                                if viewable {
+                                    show_button(&painter.with_clip_rect(clip), screen, over, palette);
                                 }
                                 let badge = Rect::from_min_size(screen.min + vec2(4.0, 4.0), vec2(24.0, 16.0)).intersect(screen);
                                 let hint = ui.interact(badge, ui.scope_id().with(("artwork-badge", i, k)), Sense::hover());
@@ -651,6 +669,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                                 if over && viewable {
                                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                     if response.clicked() {
+                                        models.trusted = true;
                                         out.artwork_actions.push((k, ArtworkAction::Open));
                                     }
                                 }
@@ -708,12 +727,18 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
             } else if over_text || selecting {
                 ui.ctx().set_cursor_icon(CursorIcon::Text);
             }
-            if menu_opened {
+            if menu_opened || model_menu.is_some() {
                 menu.link = hovered_link.as_ref().map(|(_, t)| t.clone());
                 menu.selection = selection.is_some_and(|s| !s.is_empty());
             }
-            // The context menu, on what the right button was over.
-            crate::ui::menu::context_menu(&response, |ui| {
+            // The context menu, on what the right button was over (the
+            // page's menu, whatever widget took the click: `union` keeps
+            // the page's id).
+            let menu_response = match model_menu.take() {
+                Some(r) => response.union(r),
+                None => response.clone(),
+            };
+            crate::ui::menu::context_menu(&menu_response, |ui| {
                 ui.set_min_width(220.0);
                 let item = |ui: &mut Ui, enabled: bool, text: &str, shortcut: &str| ui.add_enabled(enabled, egui::Button::new(text).shortcut_text(shortcut)).clicked();
                 if let Some((page, object)) = menu.text {
@@ -747,6 +772,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                             ui.close();
                         }
                     } else if art.is_some_and(|a| a.format == crate::pdf3d::Format::Prc) && item(ui, true, tr!("Show the 3D model", "Показать 3D-модель"), "") {
+                        models.trusted = true;
                         out.artwork_actions.push((k, ArtworkAction::Open));
                         ui.close();
                     }
@@ -938,6 +964,34 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
     candidates.dedup_by_key(|(key, _, _)| *key);
     out.wanted = candidates.into_iter().map(|(k, t, _)| (k, t)).collect();
     out
+}
+
+/// The button in the middle of a 3D artwork not shown yet (a click
+/// anywhere on the artwork shows it, the button says so): a play
+/// triangle and "Show the 3D model", the triangle alone on a small artwork.
+fn show_button(painter: &egui::Painter, screen: Rect, hovered: bool, palette: &Palette) {
+    let font = egui::FontId::proportional(13.0);
+    let galley = painter.layout_no_wrap(tr!("Show the 3D model", "Показать 3D-модель").to_owned(), font, Color32::WHITE);
+    let (pad, icon, gap) = (10.0, 10.0, 7.0);
+    let height = 30.0;
+    let full = pad + icon + gap + galley.size().x + pad;
+    let width = if full + 8.0 <= screen.width() { full } else { height };
+    if width + 8.0 > screen.width() || height + 8.0 > screen.height() {
+        return;
+    }
+    let button = Rect::from_center_size(screen.center(), vec2(width, height));
+    let fill = if hovered { palette.accent } else { palette.accent.gamma_multiply(0.85) };
+    painter.rect_filled(button, height / 2.0, fill);
+    let left = if width == height { button.center().x - icon / 2.0 + 1.5 } else { button.min.x + pad };
+    let mid = button.center().y;
+    painter.add(egui::Shape::convex_polygon(
+        vec![pos2(left, mid - icon / 2.0), pos2(left + icon * 0.87, mid), pos2(left, mid + icon / 2.0)],
+        Color32::WHITE,
+        Stroke::NONE,
+    ));
+    if width != height {
+        painter.galley(pos2(left + icon + gap, mid - galley.size().y / 2.0), galley, Color32::WHITE);
+    }
 }
 
 /// Which corner of the unrotated page's box a screen corner (0 top left,

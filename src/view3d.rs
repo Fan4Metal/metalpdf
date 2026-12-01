@@ -815,6 +815,11 @@ pub struct Models {
     pub focused: Option<usize>,
     /// The one under the pointer in the last frame.
     pub hovered: Option<usize>,
+    /// The reader showed a model of this document: the others the file
+    /// shows on opening their page then open on their own. Until then
+    /// nothing is read before the reader asks, as Acrobat asks whether a
+    /// document's 3D content is to be trusted.
+    pub trusted: bool,
 }
 
 impl Models {
