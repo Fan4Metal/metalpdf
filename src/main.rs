@@ -43,6 +43,8 @@ mod pdfium;
 mod pixels;
 #[allow(dead_code)]
 mod prc;
+#[allow(dead_code)]
+mod scene3d;
 mod placement;
 mod print;
 mod search;

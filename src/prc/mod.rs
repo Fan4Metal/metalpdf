@@ -12,6 +12,8 @@ mod double_table;
 pub mod face_layout;
 pub mod generated;
 pub mod manual;
+pub mod mesher;
+pub mod scene;
 pub mod schema;
 pub mod types;
 
@@ -113,6 +115,11 @@ pub fn read(data: &[u8]) -> Result<File> {
     Ok(File { structures, model, sections })
 }
 
+/// The scene of a PRC stream.
+pub fn scene_of(data: &[u8]) -> Result<crate::scene3d::Scene> {
+    scene::build(&read(data)?)
+}
+
 /// The schemas at the head of a globals section or of the model file.
 fn read_schemas(r: &mut bits::BitReader, ctx: &mut Context) -> Result<()> {
     ctx.schema = schema::Schema::default();
@@ -151,6 +158,25 @@ mod tests {
         assert_eq!(c.section(0, Section::Tessellation).unwrap().len(), 5130);
         assert_eq!(c.section(0, Section::ExactGeometry).unwrap().len(), 848);
         assert_eq!(c.model_file().unwrap().len(), 115);
+    }
+
+    /// The sample's scene: one part, its 830 triangles, 150 × 150 × 100 mm.
+    #[test]
+    #[ignore]
+    fn the_sample_part_becomes_a_scene() {
+        let Some(data) = sample() else { return };
+        let scene = super::scene_of(&data).unwrap();
+        eprintln!("nodes {:?}", scene.nodes.iter().map(|n| (&n.name, n.mesh, &n.materials, n.visible)).collect::<Vec<_>>());
+        eprintln!("materials {:?}", scene.materials);
+        eprintln!("unit {} m, notes {:?}", scene.unit_metres, scene.notes);
+        assert_eq!(scene.meshes.len(), 1);
+        assert_eq!(scene.triangle_count(), 830);
+        let (lo, hi) = scene.bounds().unwrap();
+        let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+        eprintln!("box {lo:?} .. {hi:?}");
+        assert!((size[0] - 150.0).abs() < 0.1 && (size[1] - 150.0).abs() < 0.5 && (size[2] - 100.0).abs() < 0.1, "{size:?}");
+        let mesh = &scene.meshes[0];
+        assert!(mesh.normals.iter().all(|n| ((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() - 1.0).abs() < 1e-3));
     }
 
     /// Every section of the samples read to its last byte: the user's
