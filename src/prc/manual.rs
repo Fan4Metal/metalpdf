@@ -9,6 +9,9 @@ use super::bits::{self, BitReader};
 use super::context::{Bits, Context, check_count, read_bit_counted_unsigned_integers, read_floats};
 use super::types::PRC_TYPE_TESS_3D_Compressed;
 use super::Result;
+// The exact geometry's hand-written readers, for the generated code.
+pub use super::brep::TopoBrepDataCompress;
+pub use super::brep::compressed::{read_surf_blend04, read_topo_brep_data_compress, read_topo_single_wire_body_compress};
 
 /// One colour per point of a face, RGBA with red in the low byte (opaque
 /// when the file has no alpha), in the order of the face's point indices;

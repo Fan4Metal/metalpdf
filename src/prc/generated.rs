@@ -17,6 +17,13 @@ pub const DESCRIBED_VERSION: u32 = 8137;
 /// An entity of one of several kinds, as a field allows.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entity {
+    CrvCircle(Box<CrvCircle>),
+    CrvComposite(Box<CrvComposite>),
+    CrvEllipse(Box<CrvEllipse>),
+    CrvIntersection(Box<CrvIntersection>),
+    CrvLine(Box<CrvLine>),
+    CrvNurbs(Box<CrvNurbs>),
+    CrvPolyLine(Box<CrvPolyLine>),
     GraphMaterial(Box<GraphMaterial>),
     GraphTextureApplication(Box<GraphTextureApplication>),
     MiscCartesianTransformation(Box<MiscCartesianTransformation>),
@@ -27,8 +34,25 @@ pub enum Entity {
     RiCoordinateSystem(Box<RiCoordinateSystem>),
     RiPolyBrepModel(Box<RiPolyBrepModel>),
     RiSet(Box<RiSet>),
+    SurfCone(Box<SurfCone>),
+    SurfCylinder(Box<SurfCylinder>),
+    SurfNurbs(Box<SurfNurbs>),
+    SurfPlane(Box<SurfPlane>),
+    SurfSphere(Box<SurfSphere>),
+    SurfTorus(Box<SurfTorus>),
     Tess3d(Box<Tess3d>),
     Tess3dCompressed(Box<Tess3dCompressed>),
+    TopoBrepData(Box<TopoBrepData>),
+    TopoBrepDataCompress(Box<TopoBrepDataCompress>),
+    TopoCoEdge(Box<TopoCoEdge>),
+    TopoConnex(Box<TopoConnex>),
+    TopoEdge(Box<TopoEdge>),
+    TopoFace(Box<TopoFace>),
+    TopoLoop(Box<TopoLoop>),
+    TopoMultipleVertex(Box<TopoMultipleVertex>),
+    TopoShell(Box<TopoShell>),
+    TopoUniqueVertex(Box<TopoUniqueVertex>),
+    TopoWireEdge(Box<TopoWireEdge>),
 }
 
 /// What is kept of `Name`.
@@ -43,6 +67,58 @@ pub struct Name {
 pub struct ContentPRCBase {
     /// `entity_name`.
     pub entity_name: Name,
+}
+
+/// What is kept of `ElementGraphicsBehavior`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ElementGraphicsBehavior {
+    /// `use_context`.
+    pub use_context: bool,
+    /// `biased_layer_index`. Default when the file does not have it.
+    pub biased_layer_index: u32,
+    /// `biased_index_of_line_style`. Default when the file does not have it.
+    pub biased_index_of_line_style: u32,
+    /// `behavior_bit_field`. Default when the file does not have it.
+    pub behavior_bit_field: u16,
+}
+
+/// What is kept of `ContextGraphics`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContextGraphics {
+    /// `treat_types`.
+    pub treat_types: Vec<GraphicsInformation>,
+}
+
+/// What is kept of `GraphicsInformation`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GraphicsInformation {
+    /// `element_type`.
+    pub element_type: u32,
+    /// `treat_types`.
+    pub treat_types: Vec<ElementInformation>,
+}
+
+/// What is kept of `ElementInformation`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ElementInformation {
+    /// `has_graphics`.
+    pub has_graphics: bool,
+    /// `graphic_behavior`. Default when the file does not have it.
+    pub graphic_behavior: ElementGraphicsBehavior,
+}
+
+/// What is kept of `ExtraGeometry`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExtraGeometry {
+    /// `context_data`.
+    pub context_data: ContextGraphics,
+}
+
+/// What is kept of `PRC_TYPE_ASM_FileStructureExtraGeometry`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AsmFileStructureExtraGeometry {
+    /// `extra_geom`.
+    pub extra_geom: Vec<ExtraGeometry>,
 }
 
 /// What is kept of `Entity_schema_definition`.
@@ -154,6 +230,13 @@ pub struct Transformation3D {
     pub scale: f64,
     /// `homogeneous`. Default when the file does not have it.
     pub homogeneous: Vec<f64>,
+}
+
+/// What is kept of `Transformation3DWithBit`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Transformation3DWithBit {
+    /// `transformation`. Default when the file does not have it.
+    pub transformation: Option<Box<Transformation3D>>,
 }
 
 /// What is kept of `PRC_TYPE_MISC_CartesianTransformation`.
@@ -469,6 +552,30 @@ pub struct ContentEntityReference {
     pub reference_data: Option<Box<ReferenceData>>,
 }
 
+/// What is kept of `Domain`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Domain {
+    /// `min_uv`.
+    pub min_uv: Vector2D,
+    /// `max_uv`.
+    pub max_uv: Vector2D,
+}
+
+/// What is kept of `PRC_TYPE_SURF_Plane`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SurfPlane {
+    /// `transform`.
+    pub transform: Transformation3D,
+    /// `u_parameter_coeff_a`.
+    pub u_parameter_coeff_a: f64,
+    /// `v_parameter_coeff_a`.
+    pub v_parameter_coeff_a: f64,
+    /// `u_parameter_coeff_b`.
+    pub u_parameter_coeff_b: f64,
+    /// `v_parameter_coeff_b`.
+    pub v_parameter_coeff_b: f64,
+}
+
 /// What is kept of `PRC_TYPE_MISC_EntityReference`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MiscEntityReference {
@@ -627,6 +734,490 @@ pub struct AsmFileStructureTessellation {
     pub tess: Vec<Tess>,
 }
 
+/// What is kept of `PRC_TYPE_TOPO_MultipleVertex`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TopoMultipleVertex {
+    /// `points`.
+    pub points: Vec<Vector3D>,
+}
+
+/// What is kept of `PRC_TYPE_TOPO_UniqueVertex`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TopoUniqueVertex {
+    /// `vertex`.
+    pub vertex: Vector3D,
+}
+
+/// What is kept of `Interval`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Interval {
+    /// `min_value`.
+    pub min_value: f64,
+    /// `max_value`.
+    pub max_value: f64,
+}
+
+/// What is kept of `Parameterization`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Parameterization {
+    /// `trim_interval`.
+    pub trim_interval: Interval,
+    /// `coeff_a`.
+    pub coeff_a: f64,
+    /// `coeff_b`.
+    pub coeff_b: f64,
+}
+
+/// What is kept of `UVParameterization`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UVParameterization {
+    /// `swap_uv`.
+    pub swap_uv: bool,
+    /// `suface_domain`.
+    pub suface_domain: Domain,
+    /// `u_param_coeff_a`.
+    pub u_param_coeff_a: f64,
+    /// `v_param_coeff_a`.
+    pub v_param_coeff_a: f64,
+    /// `u_param_coeff_b`.
+    pub u_param_coeff_b: f64,
+    /// `v_param_coeff_b`.
+    pub v_param_coeff_b: f64,
+}
+
+/// What is kept of `ContentCurve`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContentCurve {
+    /// `is_3d_flag`.
+    pub is_3d_flag: bool,
+}
+
+/// What is kept of `ControlPointsNurbsCrv`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ControlPointsNurbsCrv {
+    /// `x`.
+    pub x: f64,
+    /// `y`.
+    pub y: f64,
+    /// `z`. Default when the file does not have it.
+    pub z: f64,
+    /// `w`. Default when the file does not have it.
+    pub w: f64,
+}
+
+/// What is kept of `PRC_TYPE_CRV_NURBS`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CrvNurbs {
+    /// `curve_data`.
+    pub curve_data: ContentCurve,
+    /// `is_rational`.
+    pub is_rational: bool,
+    /// `degree`.
+    pub degree: u32,
+    /// `p`.
+    pub p: Vec<ControlPointsNurbsCrv>,
+    /// `u`.
+    pub u: Vec<f64>,
+}
+
+/// What is kept of `PRC_TYPE_CRV_Circle`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CrvCircle {
+    /// `curve_data`.
+    pub curve_data: ContentCurve,
+    /// `transform3d`. Default when the file does not have it.
+    pub transform3d: Option<Box<Transformation3DWithBit>>,
+    /// `parameterization`.
+    pub parameterization: Parameterization,
+    /// `radius`.
+    pub radius: f64,
+}
+
+/// What is kept of `CompositeSubCurve`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CompositeSubCurve {
+    /// `subcurve`.
+    pub subcurve: PtrCurve,
+    /// `sense`.
+    pub sense: bool,
+}
+
+/// What is kept of `PRC_TYPE_CRV_Composite`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CrvComposite {
+    /// `curve_data`.
+    pub curve_data: ContentCurve,
+    /// `transform3d`. Default when the file does not have it.
+    pub transform3d: Option<Box<Transformation3DWithBit>>,
+    /// `parameterization`.
+    pub parameterization: Parameterization,
+    /// `subcurves`.
+    pub subcurves: Vec<CompositeSubCurve>,
+    /// `is_closed`.
+    pub is_closed: bool,
+}
+
+/// What is kept of `PRC_TYPE_CRV_Ellipse`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CrvEllipse {
+    /// `curve_data`.
+    pub curve_data: ContentCurve,
+    /// `transform3d`. Default when the file does not have it.
+    pub transform3d: Option<Box<Transformation3DWithBit>>,
+    /// `parameterization`.
+    pub parameterization: Parameterization,
+    /// `rx`.
+    pub rx: f64,
+    /// `ry`.
+    pub ry: f64,
+}
+
+/// What is kept of `CrossingPointsCrvIntersection`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CrossingPointsCrvIntersection {
+    /// `position`.
+    pub position: Vector3D,
+    /// `parameter`.
+    pub parameter: f64,
+}
+
+/// What is kept of `PRC_TYPE_CRV_Intersection`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CrvIntersection {
+    /// `curve_data`.
+    pub curve_data: ContentCurve,
+    /// `transform3d`. Default when the file does not have it.
+    pub transform3d: Option<Box<Transformation3DWithBit>>,
+    /// `surface_1`.
+    pub surface_1: PtrSurface,
+    /// `surface_2`.
+    pub surface_2: PtrSurface,
+    /// `crossings`.
+    pub crossings: Vec<CrossingPointsCrvIntersection>,
+}
+
+/// What is kept of `PRC_TYPE_CRV_Line`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CrvLine {
+    /// `curve_data`.
+    pub curve_data: ContentCurve,
+    /// `transform3d`. Default when the file does not have it.
+    pub transform3d: Option<Box<Transformation3DWithBit>>,
+    /// `parameterization`.
+    pub parameterization: Parameterization,
+}
+
+/// What is kept of `PRC_TYPE_CRV_PolyLine`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CrvPolyLine {
+    /// `curve_data`.
+    pub curve_data: ContentCurve,
+    /// `transform3d`. Default when the file does not have it.
+    pub transform3d: Option<Box<Transformation3DWithBit>>,
+    /// `parameterization`.
+    pub parameterization: Parameterization,
+    /// `points_3d`. Default when the file does not have it.
+    pub points_3d: Vec<Vector3D>,
+}
+
+/// What is kept of `PRC_TYPE_CRV`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Crv {
+    /// `id`: one of `CrvNurbs`, `CrvCircle`, `CrvComposite`, `CrvEllipse`, `CrvIntersection`, `CrvLine`, `CrvPolyLine`, by `id_type`; `None` for a kind nothing is kept of.
+    pub id: Option<Entity>,
+    /// The entity type of `id`.
+    pub id_type: u32,
+}
+
+/// What is kept of `PtrCurve`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PtrCurve {
+    /// `is_referenced`.
+    pub is_referenced: bool,
+    /// `curve`. Default when the file does not have it.
+    pub curve: Option<Box<Crv>>,
+    /// `curve_identifier`. Default when the file does not have it.
+    pub curve_identifier: u32,
+}
+
+/// What is kept of `ControlPointsNurbsSurf3`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ControlPointsNurbsSurf3 {
+    /// `x`.
+    pub x: f64,
+    /// `y`.
+    pub y: f64,
+    /// `z`.
+    pub z: f64,
+}
+
+/// What is kept of `ControlPointsNurbsSurf4`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ControlPointsNurbsSurf4 {
+    /// `x`.
+    pub x: f64,
+    /// `y`.
+    pub y: f64,
+    /// `z`.
+    pub z: f64,
+    /// `w`.
+    pub w: f64,
+}
+
+/// What is kept of `PRC_TYPE_SURF_NURBS`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SurfNurbs {
+    /// `is_rational`.
+    pub is_rational: bool,
+    /// `du`.
+    pub du: u32,
+    /// `dv`.
+    pub dv: u32,
+    /// `highest_index_of_control_points_in_u`.
+    pub highest_index_of_control_points_in_u: u32,
+    /// `highest_index_of_control_points_in_v`.
+    pub highest_index_of_control_points_in_v: u32,
+    /// `p3`. Default when the file does not have it.
+    pub p3: Vec<ControlPointsNurbsSurf3>,
+    /// `p4`. Default when the file does not have it.
+    pub p4: Vec<ControlPointsNurbsSurf4>,
+    /// `ku`.
+    pub ku: Vec<f64>,
+    /// `kv`.
+    pub kv: Vec<f64>,
+}
+
+/// What is kept of `PRC_TYPE_SURF_Cone`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SurfCone {
+    /// `transform`.
+    pub transform: Transformation3DWithBit,
+    /// `parameterization`.
+    pub parameterization: UVParameterization,
+    /// `radius`.
+    pub radius: f64,
+    /// `semi_angle`.
+    pub semi_angle: f64,
+}
+
+/// What is kept of `PRC_TYPE_SURF_Cylinder`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SurfCylinder {
+    /// `transform`.
+    pub transform: Transformation3DWithBit,
+    /// `parameterization`.
+    pub parameterization: UVParameterization,
+    /// `radius`.
+    pub radius: f64,
+}
+
+/// What is kept of `PRC_TYPE_SURF_Sphere`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SurfSphere {
+    /// `transform`.
+    pub transform: Transformation3DWithBit,
+    /// `parameterization`.
+    pub parameterization: UVParameterization,
+    /// `radius`.
+    pub radius: f64,
+}
+
+/// What is kept of `PRC_TYPE_SURF_Torus`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SurfTorus {
+    /// `transform`.
+    pub transform: Transformation3DWithBit,
+    /// `parameterization`.
+    pub parameterization: UVParameterization,
+    /// `major_radius`.
+    pub major_radius: f64,
+    /// `minor_radius`.
+    pub minor_radius: f64,
+}
+
+/// What is kept of `PRC_TYPE_SURF`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Surf {
+    /// `id`: one of `SurfNurbs`, `SurfCone`, `SurfCylinder`, `SurfPlane`, `SurfSphere`, `SurfTorus`, by `id_type`; `None` for a kind nothing is kept of.
+    pub id: Option<Entity>,
+    /// The entity type of `id`.
+    pub id_type: u32,
+}
+
+/// What is kept of `PtrSurface`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PtrSurface {
+    /// `is_referenced`.
+    pub is_referenced: bool,
+    /// `surface`. Default when the file does not have it.
+    pub surface: Option<Box<Surf>>,
+    /// `surface_identifier`. Default when the file does not have it.
+    pub surface_identifier: u32,
+}
+
+/// What is kept of `ContentWireEdge`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContentWireEdge {
+    /// `ptr_curve`.
+    pub ptr_curve: PtrCurve,
+    /// `is_trimmed`.
+    pub is_trimmed: bool,
+    /// `trim_interval`. Default when the file does not have it.
+    pub trim_interval: Interval,
+}
+
+/// What is kept of `PRC_TYPE_TOPO_WireEdge`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TopoWireEdge {
+    /// `curve`.
+    pub curve: ContentWireEdge,
+}
+
+/// What is kept of `PRC_TYPE_TOPO_Edge`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TopoEdge {
+    /// `wire_edge`.
+    pub wire_edge: ContentWireEdge,
+    /// `start_vertex`.
+    pub start_vertex: PtrTopology,
+    /// `end_vertex`.
+    pub end_vertex: PtrTopology,
+}
+
+/// What is kept of `PRC_TYPE_TOPO_CoEdge`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TopoCoEdge {
+    /// `ptr_topology`.
+    pub ptr_topology: PtrTopology,
+    /// `ptr_curves`.
+    pub ptr_curves: PtrCurve,
+    /// `coedge_orientation`.
+    pub coedge_orientation: i8,
+    /// `uv_orientation`.
+    pub uv_orientation: i8,
+}
+
+/// What is kept of `CoedgeInLoop`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CoedgeInLoop {
+    /// `next_coedge`.
+    pub next_coedge: PtrTopology,
+    /// `neighbor_index`.
+    pub neighbor_index: u32,
+}
+
+/// What is kept of `PRC_TYPE_TOPO_Loop`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TopoLoop {
+    /// `loop_orientation`.
+    pub loop_orientation: i8,
+    /// `coedge`.
+    pub coedge: Vec<CoedgeInLoop>,
+}
+
+/// What is kept of `PRC_TYPE_TOPO_Face`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TopoFace {
+    /// `surface_geometry`.
+    pub surface_geometry: PtrSurface,
+    /// `is_trimmed`.
+    pub is_trimmed: bool,
+    /// `trimmed_surface`. Default when the file does not have it.
+    pub trimmed_surface: Option<Box<Domain>>,
+    /// `index_of_outer_loop`.
+    pub index_of_outer_loop: i32,
+    /// `loops`.
+    pub loops: Vec<PtrTopology>,
+}
+
+/// What is kept of `FacesInShell`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FacesInShell {
+    /// `face`.
+    pub face: PtrTopology,
+    /// `orientation`.
+    pub orientation: i8,
+}
+
+/// What is kept of `PRC_TYPE_TOPO_Shell`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TopoShell {
+    /// `is_closed`.
+    pub is_closed: bool,
+    /// `faces`.
+    pub faces: Vec<FacesInShell>,
+}
+
+/// What is kept of `PRC_TYPE_TOPO_Connex`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TopoConnex {
+    /// `shells`.
+    pub shells: Vec<PtrTopology>,
+}
+
+/// What is kept of `PRC_TYPE_TOPO`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Topo {
+    /// `id`: one of `TopoMultipleVertex`, `TopoUniqueVertex`, `TopoWireEdge`, `TopoEdge`, `TopoCoEdge`, `TopoLoop`, `TopoFace`, `TopoShell`, `TopoConnex`, by `id_type`; `None` for a kind nothing is kept of.
+    pub id: Option<Entity>,
+    /// The entity type of `id`.
+    pub id_type: u32,
+}
+
+/// What is kept of `PtrTopology`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PtrTopology {
+    /// `is_stored`.
+    pub is_stored: bool,
+    /// `topo`. Default when the file does not have it.
+    pub topo: Option<Box<Topo>>,
+    /// `topo_identifier`. Default when the file does not have it.
+    pub topo_identifier: u32,
+}
+
+/// What is kept of `PRC_TYPE_TOPO_BrepData`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TopoBrepData {
+    /// `connex`.
+    pub connex: Vec<PtrTopology>,
+}
+
+/// What is kept of `PRC_TYPE_TOPO_Body`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TopoBody {
+    /// `id`: one of `TopoBrepData`, `TopoBrepDataCompress`, by `id_type`; `None` for a kind nothing is kept of.
+    pub id: Option<Entity>,
+    /// The entity type of `id`.
+    pub id_type: u32,
+}
+
+/// What is kept of `PRC_TYPE_TOPO_Context`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TopoContext {
+    /// `tolerance`.
+    pub tolerance: f64,
+    /// `has_scale`.
+    pub has_scale: bool,
+    /// `scale`. Default when the file does not have it.
+    pub scale: f64,
+    /// `bodies`.
+    pub bodies: Vec<TopoBody>,
+}
+
+/// What is kept of `FileStructureExactGeometry`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileStructureExactGeometry {
+    /// `topo_contexts`.
+    pub topo_contexts: Vec<TopoContext>,
+}
+
+/// What is kept of `PRC_TYPE_ASM_FileStructureGeometry`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AsmFileStructureGeometry {
+    /// `exact_geometry`.
+    pub exact_geometry: FileStructureExactGeometry,
+}
+
 /// `Name`.
 pub fn read_name(r: &mut BitReader, ctx: &mut Context) -> Result<Name> {
     ctx.enter("Name")?;
@@ -719,6 +1310,138 @@ pub fn read_content_prc_base(r: &mut BitReader, ctx: &mut Context) -> Result<Con
     ctx.leave();
     Ok(ContentPRCBase {
         entity_name,
+    })
+}
+
+/// `ElementGraphicsBehavior`.
+pub fn read_element_graphics_behavior(r: &mut BitReader, ctx: &mut Context) -> Result<ElementGraphicsBehavior> {
+    ctx.enter("ElementGraphicsBehavior")?;
+    let use_context: bool = r.bool()?;
+    let mut biased_layer_index: u32 = 0;
+    if !use_context {
+        biased_layer_index = r.unsigned()?;
+    }
+    let mut biased_index_of_line_style: u32 = 0;
+    if !use_context {
+        biased_index_of_line_style = r.unsigned()?;
+    }
+    let mut behavior_bit_field: u16 = 0;
+    if !use_context {
+        behavior_bit_field = r.unsigned_short()?;
+    }
+    ctx.leave();
+    Ok(ElementGraphicsBehavior {
+        use_context,
+        biased_layer_index,
+        biased_index_of_line_style,
+        behavior_bit_field,
+    })
+}
+
+/// `GeometrySummary`.
+pub fn read_geometry_summary(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("GeometrySummary")?;
+    let number_of_bodies: u32 = r.unsigned()?;
+    let n = ctx.count(r, i64::from(number_of_bodies), 1)?;
+    for _ in 0..n {
+        read_body_information(r, ctx)?;
+    }
+    ctx.leave();
+    Ok(())
+}
+
+/// `BodyInformation`.
+pub fn read_body_information(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("BodyInformation")?;
+    let body_serial_type: u32 = r.unsigned()?;
+    if i64::from(body_serial_type) == 156i64 || i64::from(body_serial_type) == 155i64 || i64::from(body_serial_type) == 173i64 {
+        r.double()?;
+    }
+    ctx.leave();
+    Ok(())
+}
+
+/// `ContextGraphics`.
+pub fn read_context_graphics(r: &mut BitReader, ctx: &mut Context) -> Result<ContextGraphics> {
+    ctx.enter("ContextGraphics")?;
+    let number_of_treat_type: u32 = r.unsigned()?;
+    let mut treat_types: Vec<GraphicsInformation> = Vec::new();
+    let n = ctx.count(r, i64::from(number_of_treat_type), 2)?;
+    ctx.charge(n as u64 * 48)?;
+    treat_types.reserve(n.min(256));
+    for _ in 0..n {
+        treat_types.push(read_graphics_information(r, ctx)?);
+    }
+    ctx.leave();
+    Ok(ContextGraphics {
+        treat_types,
+    })
+}
+
+/// `GraphicsInformation`.
+pub fn read_graphics_information(r: &mut BitReader, ctx: &mut Context) -> Result<GraphicsInformation> {
+    ctx.enter("GraphicsInformation")?;
+    let element_type: u32 = r.unsigned()?;
+    let number_of_element: u32 = r.unsigned()?;
+    let mut treat_types: Vec<ElementInformation> = Vec::new();
+    let n = ctx.count(r, i64::from(number_of_element), 1)?;
+    ctx.charge(n as u64 * 16)?;
+    treat_types.reserve(n.min(256));
+    for _ in 0..n {
+        treat_types.push(read_element_information(r, ctx)?);
+    }
+    ctx.leave();
+    Ok(GraphicsInformation {
+        element_type,
+        treat_types,
+    })
+}
+
+/// `ElementInformation`.
+pub fn read_element_information(r: &mut BitReader, ctx: &mut Context) -> Result<ElementInformation> {
+    ctx.enter("ElementInformation")?;
+    let has_graphics: bool = r.bool()?;
+    let mut graphic_behavior: ElementGraphicsBehavior = ElementGraphicsBehavior::default();
+    if has_graphics {
+        graphic_behavior = read_element_graphics_behavior(r, ctx)?;
+    }
+    ctx.leave();
+    Ok(ElementInformation {
+        has_graphics,
+        graphic_behavior,
+    })
+}
+
+/// `ExtraGeometry`.
+pub fn read_extra_geometry(r: &mut BitReader, ctx: &mut Context) -> Result<ExtraGeometry> {
+    ctx.enter("ExtraGeometry")?;
+    read_geometry_summary(r, ctx)?;
+    let context_data: ContextGraphics = read_context_graphics(r, ctx)?;
+    ctx.leave();
+    Ok(ExtraGeometry {
+        context_data,
+    })
+}
+
+/// `PRC_TYPE_ASM_FileStructureExtraGeometry`.
+pub fn read_asm_file_structure_extra_geometry(r: &mut BitReader, ctx: &mut Context) -> Result<AsmFileStructureExtraGeometry> {
+    ctx.enter("PRC_TYPE_ASM_FileStructureExtraGeometry")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_ASM_FileStructureExtraGeometry, "PRC_TYPE_ASM_FileStructureExtraGeometry")?;
+    read_content_prc_base(r, ctx)?;
+    let extra_geom_count: u32 = r.unsigned()?;
+    let mut extra_geom: Vec<ExtraGeometry> = Vec::new();
+    let n = ctx.count(r, i64::from(extra_geom_count), 2)?;
+    ctx.charge(n as u64 * 40)?;
+    extra_geom.reserve(n.min(256));
+    for _ in 0..n {
+        extra_geom.push(read_extra_geometry(r, ctx)?);
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_ASM_FileStructureExtraGeometry)?;
+    r.skip_user_data()?;
+    ctx.leave();
+    Ok(AsmFileStructureExtraGeometry {
+        extra_geom,
     })
 }
 
@@ -908,6 +1631,17 @@ pub fn read_transformation2_d(r: &mut BitReader, ctx: &mut Context) -> Result<Tr
     })
 }
 
+/// `Transformation2DWithBit`.
+pub fn read_transformation2_d_with_bit(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("Transformation2DWithBit")?;
+    let has_transformation: bool = r.bool()?;
+    if has_transformation {
+        read_transformation2_d(r, ctx)?;
+    }
+    ctx.leave();
+    Ok(())
+}
+
 /// `Transformation3D`.
 pub fn read_transformation3_d(r: &mut BitReader, ctx: &mut Context) -> Result<Transformation3D> {
     ctx.enter("Transformation3D")?;
@@ -951,6 +1685,20 @@ pub fn read_transformation3_d(r: &mut BitReader, ctx: &mut Context) -> Result<Tr
         non_uniform_scale,
         scale,
         homogeneous,
+    })
+}
+
+/// `Transformation3DWithBit`.
+pub fn read_transformation3_d_with_bit(r: &mut BitReader, ctx: &mut Context) -> Result<Transformation3DWithBit> {
+    ctx.enter("Transformation3DWithBit")?;
+    let has_transformation: bool = r.bool()?;
+    let mut transformation: Option<Box<Transformation3D>> = None;
+    if has_transformation {
+        transformation = Some(Box::new(read_transformation3_d(r, ctx)?));
+    }
+    ctx.leave();
+    Ok(Transformation3DWithBit {
+        transformation,
     })
 }
 
@@ -2022,29 +2770,38 @@ pub fn read_content_surface(r: &mut BitReader, ctx: &mut Context) -> Result<()> 
 }
 
 /// `Domain`.
-pub fn read_domain(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+pub fn read_domain(r: &mut BitReader, ctx: &mut Context) -> Result<Domain> {
     ctx.enter("Domain")?;
-    read_vector2_d(r, ctx)?;
-    read_vector2_d(r, ctx)?;
+    let min_uv: Vector2D = read_vector2_d(r, ctx)?;
+    let max_uv: Vector2D = read_vector2_d(r, ctx)?;
     ctx.leave();
-    Ok(())
+    Ok(Domain {
+        min_uv,
+        max_uv,
+    })
 }
 
 /// `PRC_TYPE_SURF_Plane`.
-pub fn read_surf_plane(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+pub fn read_surf_plane(r: &mut BitReader, ctx: &mut Context) -> Result<SurfPlane> {
     ctx.enter("PRC_TYPE_SURF_Plane")?;
     let id: u32 = r.unsigned()?;
     ctx.expect(id, PRC_TYPE_SURF_Plane, "PRC_TYPE_SURF_Plane")?;
     read_content_surface(r, ctx)?;
-    read_transformation3_d(r, ctx)?;
+    let transform: Transformation3D = read_transformation3_d(r, ctx)?;
     read_domain(r, ctx)?;
-    r.double()?;
-    r.double()?;
-    r.double()?;
-    r.double()?;
+    let u_parameter_coeff_a: f64 = r.double()?;
+    let v_parameter_coeff_a: f64 = r.double()?;
+    let u_parameter_coeff_b: f64 = r.double()?;
+    let v_parameter_coeff_b: f64 = r.double()?;
     ctx.evaluate_schema(r, PRC_TYPE_SURF_Plane)?;
     ctx.leave();
-    Ok(())
+    Ok(SurfPlane {
+        transform,
+        u_parameter_coeff_a,
+        v_parameter_coeff_a,
+        u_parameter_coeff_b,
+        v_parameter_coeff_b,
+    })
 }
 
 /// `PRC_TYPE_GRAPH_AmbientLight`.
@@ -2677,5 +3434,1640 @@ pub fn read_asm_file_structure_tessellation(r: &mut BitReader, ctx: &mut Context
     ctx.leave();
     Ok(AsmFileStructureTessellation {
         tess,
+    })
+}
+
+/// `BaseTopology`.
+pub fn read_base_topology(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("BaseTopology")?;
+    let has_base: bool = r.bool()?;
+    if has_base {
+        read_attribute_data(r, ctx)?;
+    }
+    if has_base {
+        read_name(r, ctx)?;
+    }
+    if has_base {
+        r.unsigned()?;
+    }
+    ctx.leave();
+    Ok(())
+}
+
+/// `ContentBody`.
+pub fn read_content_body(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("ContentBody")?;
+    read_base_topology(r, ctx)?;
+    let bounding_box_behavior: i8 = r.character()?;
+    ctx.body_has_bounding_box = (bounding_box_behavior & 3) != 0;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_TOPO_MultipleVertex`.
+pub fn read_topo_multiple_vertex(r: &mut BitReader, ctx: &mut Context) -> Result<TopoMultipleVertex> {
+    ctx.enter("PRC_TYPE_TOPO_MultipleVertex")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_TOPO_MultipleVertex, "PRC_TYPE_TOPO_MultipleVertex")?;
+    read_base_topology(r, ctx)?;
+    let number_of_points: u32 = r.unsigned()?;
+    let mut points: Vec<Vector3D> = Vec::new();
+    let n = ctx.count(r, i64::from(number_of_points), 6)?;
+    ctx.charge(n as u64 * 24)?;
+    points.reserve(n.min(256));
+    for _ in 0..n {
+        points.push(read_vector3_d(r, ctx)?);
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_TOPO_MultipleVertex)?;
+    ctx.leave();
+    Ok(TopoMultipleVertex {
+        points,
+    })
+}
+
+/// `PRC_TYPE_TOPO_UniqueVertex`.
+pub fn read_topo_unique_vertex(r: &mut BitReader, ctx: &mut Context) -> Result<TopoUniqueVertex> {
+    ctx.enter("PRC_TYPE_TOPO_UniqueVertex")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_TOPO_UniqueVertex, "PRC_TYPE_TOPO_UniqueVertex")?;
+    read_base_topology(r, ctx)?;
+    let vertex: Vector3D = read_vector3_d(r, ctx)?;
+    let has_tolerance: bool = r.bool()?;
+    if has_tolerance {
+        r.double()?;
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_TOPO_UniqueVertex)?;
+    ctx.leave();
+    Ok(TopoUniqueVertex {
+        vertex,
+    })
+}
+
+/// `Interval`.
+pub fn read_interval(r: &mut BitReader, ctx: &mut Context) -> Result<Interval> {
+    ctx.enter("Interval")?;
+    let min_value: f64 = r.double()?;
+    let max_value: f64 = r.double()?;
+    ctx.leave();
+    Ok(Interval {
+        min_value,
+        max_value,
+    })
+}
+
+/// `Parameterization`.
+pub fn read_parameterization(r: &mut BitReader, ctx: &mut Context) -> Result<Parameterization> {
+    ctx.enter("Parameterization")?;
+    let trim_interval: Interval = read_interval(r, ctx)?;
+    let coeff_a: f64 = r.double()?;
+    let coeff_b: f64 = r.double()?;
+    ctx.leave();
+    Ok(Parameterization {
+        trim_interval,
+        coeff_a,
+        coeff_b,
+    })
+}
+
+/// `UVParameterization`.
+pub fn read_uv_parameterization(r: &mut BitReader, ctx: &mut Context) -> Result<UVParameterization> {
+    ctx.enter("UVParameterization")?;
+    let swap_uv: bool = r.bool()?;
+    let suface_domain: Domain = read_domain(r, ctx)?;
+    let u_param_coeff_a: f64 = r.double()?;
+    let v_param_coeff_a: f64 = r.double()?;
+    let u_param_coeff_b: f64 = r.double()?;
+    let v_param_coeff_b: f64 = r.double()?;
+    ctx.leave();
+    Ok(UVParameterization {
+        swap_uv,
+        suface_domain,
+        u_param_coeff_a,
+        v_param_coeff_a,
+        u_param_coeff_b,
+        v_param_coeff_b,
+    })
+}
+
+/// `ContentCurve`.
+pub fn read_content_curve(r: &mut BitReader, ctx: &mut Context) -> Result<ContentCurve> {
+    ctx.enter("ContentCurve")?;
+    let has_base_geometry: bool = r.bool()?;
+    if has_base_geometry {
+        read_attribute_data(r, ctx)?;
+    }
+    if has_base_geometry {
+        read_name(r, ctx)?;
+    }
+    if has_base_geometry {
+        r.unsigned()?;
+    }
+    r.unsigned()?;
+    let is_3d_flag: bool = r.bool()?;
+    ctx.curve_is_3d = is_3d_flag;
+    ctx.leave();
+    Ok(ContentCurve {
+        is_3d_flag,
+    })
+}
+
+/// `PRC_TYPE_CRV_Blend02Boundary`.
+pub fn read_crv_blend02_boundary(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_CRV_Blend02Boundary")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_CRV_Blend02Boundary, "PRC_TYPE_CRV_Blend02Boundary")?;
+    read_content_curve(r, ctx)?;
+    if !ctx.curve_is_3d {
+        read_transformation2_d_with_bit(r, ctx)?;
+    }
+    if ctx.curve_is_3d {
+        read_transformation3_d_with_bit(r, ctx)?;
+    }
+    read_parameterization(r, ctx)?;
+    read_ptr_surface(r, ctx)?;
+    r.integer()?;
+    let number_of_crossing_points: u32 = r.unsigned()?;
+    let n = ctx.count(r, i64::from(number_of_crossing_points), 6)?;
+    for _ in 0..n {
+        read_vector3_d(r, ctx)?;
+    }
+    r.double()?;
+    r.double()?;
+    read_ptr_surface(r, ctx)?;
+    r.bool()?;
+    r.bool()?;
+    r.bool()?;
+    r.double()?;
+    r.double()?;
+    read_vector3_d(r, ctx)?;
+    r.unsigned()?;
+    read_vector3_d(r, ctx)?;
+    r.unsigned()?;
+    ctx.evaluate_schema(r, PRC_TYPE_CRV_Blend02Boundary)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `ControlPointsNurbsCrv`.
+pub fn read_control_points_nurbs_crv(r: &mut BitReader, ctx: &mut Context) -> Result<ControlPointsNurbsCrv> {
+    ctx.enter("ControlPointsNurbsCrv")?;
+    let x: f64 = r.double()?;
+    let y: f64 = r.double()?;
+    let mut z: f64 = 0.0;
+    if ctx.curve_is_3d {
+        z = r.double()?;
+    }
+    let mut w: f64 = 0.0;
+    if ctx.nurbs_curve_is_rational {
+        w = r.double()?;
+    }
+    ctx.leave();
+    Ok(ControlPointsNurbsCrv {
+        x,
+        y,
+        z,
+        w,
+    })
+}
+
+/// `PRC_TYPE_CRV_NURBS`.
+pub fn read_crv_nurbs(r: &mut BitReader, ctx: &mut Context) -> Result<CrvNurbs> {
+    ctx.enter("PRC_TYPE_CRV_NURBS")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_CRV_NURBS, "PRC_TYPE_CRV_NURBS")?;
+    let curve_data: ContentCurve = read_content_curve(r, ctx)?;
+    let is_rational: bool = r.bool()?;
+    ctx.nurbs_curve_is_rational = is_rational;
+    let degree: u32 = r.unsigned()?;
+    let highest_index_of_control_points: u32 = r.unsigned()?;
+    let highest_index_of_knots: u32 = r.unsigned()?;
+    let mut p: Vec<ControlPointsNurbsCrv> = Vec::new();
+    let n = ctx.count(r, i64::from(highest_index_of_control_points) + 1i64, 4)?;
+    ctx.charge(n as u64 * 32)?;
+    p.reserve(n.min(256));
+    for _ in 0..n {
+        p.push(read_control_points_nurbs_crv(r, ctx)?);
+    }
+    let u: Vec<f64> = read_doubles(r, ctx, i64::from(highest_index_of_knots) + 1i64)?;
+    r.unsigned()?;
+    r.unsigned()?;
+    ctx.evaluate_schema(r, PRC_TYPE_CRV_NURBS)?;
+    ctx.leave();
+    Ok(CrvNurbs {
+        curve_data,
+        is_rational,
+        degree,
+        p,
+        u,
+    })
+}
+
+/// `PRC_TYPE_CRV_Circle`.
+pub fn read_crv_circle(r: &mut BitReader, ctx: &mut Context) -> Result<CrvCircle> {
+    ctx.enter("PRC_TYPE_CRV_Circle")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_CRV_Circle, "PRC_TYPE_CRV_Circle")?;
+    let curve_data: ContentCurve = read_content_curve(r, ctx)?;
+    if !ctx.curve_is_3d {
+        read_transformation2_d_with_bit(r, ctx)?;
+    }
+    let mut transform3d: Option<Box<Transformation3DWithBit>> = None;
+    if ctx.curve_is_3d {
+        transform3d = Some(Box::new(read_transformation3_d_with_bit(r, ctx)?));
+    }
+    let parameterization: Parameterization = read_parameterization(r, ctx)?;
+    let radius: f64 = r.double()?;
+    ctx.evaluate_schema(r, PRC_TYPE_CRV_Circle)?;
+    ctx.leave();
+    Ok(CrvCircle {
+        curve_data,
+        transform3d,
+        parameterization,
+        radius,
+    })
+}
+
+/// `CompositeSubCurve`.
+pub fn read_composite_sub_curve(r: &mut BitReader, ctx: &mut Context) -> Result<CompositeSubCurve> {
+    ctx.enter("CompositeSubCurve")?;
+    let subcurve: PtrCurve = read_ptr_curve(r, ctx)?;
+    let sense: bool = r.bool()?;
+    ctx.leave();
+    Ok(CompositeSubCurve {
+        subcurve,
+        sense,
+    })
+}
+
+/// `PRC_TYPE_CRV_Composite`.
+pub fn read_crv_composite(r: &mut BitReader, ctx: &mut Context) -> Result<CrvComposite> {
+    ctx.enter("PRC_TYPE_CRV_Composite")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_CRV_Composite, "PRC_TYPE_CRV_Composite")?;
+    let curve_data: ContentCurve = read_content_curve(r, ctx)?;
+    if !ctx.curve_is_3d {
+        read_transformation2_d_with_bit(r, ctx)?;
+    }
+    let mut transform3d: Option<Box<Transformation3DWithBit>> = None;
+    if ctx.curve_is_3d {
+        transform3d = Some(Box::new(read_transformation3_d_with_bit(r, ctx)?));
+    }
+    let parameterization: Parameterization = read_parameterization(r, ctx)?;
+    let number_of_subcurves: u32 = r.unsigned()?;
+    let mut subcurves: Vec<CompositeSubCurve> = Vec::new();
+    let n = ctx.count(r, i64::from(number_of_subcurves), 2)?;
+    ctx.charge(n as u64 * 16)?;
+    subcurves.reserve(n.min(256));
+    for _ in 0..n {
+        subcurves.push(read_composite_sub_curve(r, ctx)?);
+    }
+    let is_closed: bool = r.bool()?;
+    ctx.evaluate_schema(r, PRC_TYPE_CRV_Composite)?;
+    ctx.leave();
+    Ok(CrvComposite {
+        curve_data,
+        transform3d,
+        parameterization,
+        subcurves,
+        is_closed,
+    })
+}
+
+/// `PRC_TYPE_CRV_OnSurf`.
+pub fn read_crv_on_surf(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_CRV_OnSurf")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_CRV_OnSurf, "PRC_TYPE_CRV_OnSurf")?;
+    read_content_curve(r, ctx)?;
+    if !ctx.curve_is_3d {
+        read_transformation2_d_with_bit(r, ctx)?;
+    }
+    if ctx.curve_is_3d {
+        read_transformation3_d_with_bit(r, ctx)?;
+    }
+    read_parameterization(r, ctx)?;
+    r.double()?;
+    read_ptr_curve(r, ctx)?;
+    read_ptr_surface(r, ctx)?;
+    read_domain(r, ctx)?;
+    ctx.evaluate_schema(r, PRC_TYPE_CRV_OnSurf)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_CRV_Ellipse`.
+pub fn read_crv_ellipse(r: &mut BitReader, ctx: &mut Context) -> Result<CrvEllipse> {
+    ctx.enter("PRC_TYPE_CRV_Ellipse")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_CRV_Ellipse, "PRC_TYPE_CRV_Ellipse")?;
+    let curve_data: ContentCurve = read_content_curve(r, ctx)?;
+    if !ctx.curve_is_3d {
+        read_transformation2_d_with_bit(r, ctx)?;
+    }
+    let mut transform3d: Option<Box<Transformation3DWithBit>> = None;
+    if ctx.curve_is_3d {
+        transform3d = Some(Box::new(read_transformation3_d_with_bit(r, ctx)?));
+    }
+    let parameterization: Parameterization = read_parameterization(r, ctx)?;
+    let rx: f64 = r.double()?;
+    let ry: f64 = r.double()?;
+    ctx.evaluate_schema(r, PRC_TYPE_CRV_Ellipse)?;
+    ctx.leave();
+    Ok(CrvEllipse {
+        curve_data,
+        transform3d,
+        parameterization,
+        rx,
+        ry,
+    })
+}
+
+/// `PRC_TYPE_MATH_FCT_1D_Polynom`.
+pub fn read_math_fct1d_polynom(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_MATH_FCT_1D_Polynom")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_MATH_FCT_1D_Polynom, "PRC_TYPE_MATH_FCT_1D_Polynom")?;
+    let number_of_coefficients: u32 = r.unsigned()?;
+    skip_doubles(r, ctx, i64::from(number_of_coefficients))?;
+    ctx.evaluate_schema(r, PRC_TYPE_MATH_FCT_1D_Polynom)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_MATH_FCT_1D_Trigonometric`.
+pub fn read_math_fct1d_trigonometric(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_MATH_FCT_1D_Trigonometric")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_MATH_FCT_1D_Trigonometric, "PRC_TYPE_MATH_FCT_1D_Trigonometric")?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    ctx.evaluate_schema(r, PRC_TYPE_MATH_FCT_1D_Trigonometric)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_MATH_FCT_1D_Fraction`.
+pub fn read_math_fct1d_fraction(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_MATH_FCT_1D_Fraction")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_MATH_FCT_1D_Fraction, "PRC_TYPE_MATH_FCT_1D_Fraction")?;
+    read_math_fct1d(r, ctx)?;
+    read_math_fct1d(r, ctx)?;
+    ctx.evaluate_schema(r, PRC_TYPE_MATH_FCT_1D_Fraction)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_MATH_FCT_1D_ArctanCos`.
+pub fn read_math_fct1d_arctan_cos(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_MATH_FCT_1D_ArctanCos")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_MATH_FCT_1D_ArctanCos, "PRC_TYPE_MATH_FCT_1D_ArctanCos")?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    ctx.evaluate_schema(r, PRC_TYPE_MATH_FCT_1D_ArctanCos)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `CombinationFunctions`.
+pub fn read_combination_functions(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("CombinationFunctions")?;
+    r.double()?;
+    read_math_fct1d(r, ctx)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_MATH_FCT_1D_Combination`.
+pub fn read_math_fct1d_combination(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_MATH_FCT_1D_Combination")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_MATH_FCT_1D_Combination, "PRC_TYPE_MATH_FCT_1D_Combination")?;
+    let number_of_coefficients: u32 = r.unsigned()?;
+    let n = ctx.count(r, i64::from(number_of_coefficients), 3)?;
+    for _ in 0..n {
+        read_combination_functions(r, ctx)?;
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_MATH_FCT_1D_Combination)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_MATH_FCT_1D`.
+pub fn read_math_fct1d(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_MATH_FCT_1D")?;
+    let mut id__type = 0u32;
+    id__type = ctx.peek(r)?;
+    match id__type {
+        PRC_TYPE_MATH_FCT_1D_Polynom => { read_math_fct1d_polynom(r, ctx)?; }
+        PRC_TYPE_MATH_FCT_1D_Trigonometric => { read_math_fct1d_trigonometric(r, ctx)?; }
+        PRC_TYPE_MATH_FCT_1D_Fraction => { read_math_fct1d_fraction(r, ctx)?; }
+        PRC_TYPE_MATH_FCT_1D_ArctanCos => { read_math_fct1d_arctan_cos(r, ctx)?; }
+        PRC_TYPE_MATH_FCT_1D_Combination => { read_math_fct1d_combination(r, ctx)?; }
+        other => return Err(ctx.unknown_type(r, "PRC_TYPE_MATH_FCT_1D.id", other)),
+    }
+    let _ = id__type;
+    ctx.evaluate_schema(r, PRC_TYPE_MATH_FCT_1D)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_MATH_FCT_3D_Linear`.
+pub fn read_math_fct3d_linear(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_MATH_FCT_3D_Linear")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_MATH_FCT_3D_Linear, "PRC_TYPE_MATH_FCT_3D_Linear")?;
+    for _ in 0..3 {
+        read_vector3_d(r, ctx)?;
+    }
+    read_vector3_d(r, ctx)?;
+    ctx.evaluate_schema(r, PRC_TYPE_MATH_FCT_3D_Linear)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_MATH_FCT_3D_NonLinear`.
+pub fn read_math_fct3d_non_linear(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_MATH_FCT_3D_NonLinear")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_MATH_FCT_3D_NonLinear, "PRC_TYPE_MATH_FCT_3D_NonLinear")?;
+    read_math_fct3d(r, ctx)?;
+    read_math_fct3d(r, ctx)?;
+    r.double()?;
+    r.double()?;
+    r.integer()?;
+    r.integer()?;
+    r.integer()?;
+    ctx.evaluate_schema(r, PRC_TYPE_MATH_FCT_3D_NonLinear)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_MATH_FCT_3D`.
+pub fn read_math_fct3d(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_MATH_FCT_3D")?;
+    let mut id__type = 0u32;
+    id__type = ctx.peek(r)?;
+    match id__type {
+        PRC_TYPE_MATH_FCT_3D_Linear => { read_math_fct3d_linear(r, ctx)?; }
+        PRC_TYPE_MATH_FCT_3D_NonLinear => { read_math_fct3d_non_linear(r, ctx)?; }
+        other => return Err(ctx.unknown_type(r, "PRC_TYPE_MATH_FCT_3D.id", other)),
+    }
+    let _ = id__type;
+    ctx.evaluate_schema(r, PRC_TYPE_MATH_FCT_3D)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_CRV_Equation`.
+pub fn read_crv_equation(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_CRV_Equation")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_CRV_Equation, "PRC_TYPE_CRV_Equation")?;
+    read_content_curve(r, ctx)?;
+    if !ctx.curve_is_3d {
+        read_transformation2_d_with_bit(r, ctx)?;
+    }
+    if ctx.curve_is_3d {
+        read_transformation3_d_with_bit(r, ctx)?;
+    }
+    read_parameterization(r, ctx)?;
+    read_interval(r, ctx)?;
+    read_math_fct1d(r, ctx)?;
+    read_math_fct1d(r, ctx)?;
+    if ctx.curve_is_3d {
+        read_math_fct1d(r, ctx)?;
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_CRV_Equation)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `Type0HelixData`.
+pub fn read_type0_helix_data(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("Type0HelixData")?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `Type1HelixData`.
+pub fn read_type1_helix_data(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("Type1HelixData")?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    for _ in 0..4 {
+        r.double()?;
+    }
+    read_math_fct1d(r, ctx)?;
+    read_math_fct1d(r, ctx)?;
+    read_math_fct1d(r, ctx)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_CRV_Helix`.
+pub fn read_crv_helix(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_CRV_Helix")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_CRV_Helix, "PRC_TYPE_CRV_Helix")?;
+    read_content_curve(r, ctx)?;
+    if !ctx.curve_is_3d {
+        read_transformation2_d_with_bit(r, ctx)?;
+    }
+    if ctx.curve_is_3d {
+        read_transformation3_d_with_bit(r, ctx)?;
+    }
+    read_parameterization(r, ctx)?;
+    r.character()?;
+    r.bool()?;
+    read_vector3_d(r, ctx)?;
+    read_type0_helix_data(r, ctx)?;
+    read_type1_helix_data(r, ctx)?;
+    ctx.evaluate_schema(r, PRC_TYPE_CRV_Helix)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_CRV_Hyperbola`.
+pub fn read_crv_hyperbola(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_CRV_Hyperbola")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_CRV_Hyperbola, "PRC_TYPE_CRV_Hyperbola")?;
+    read_content_curve(r, ctx)?;
+    if !ctx.curve_is_3d {
+        read_transformation2_d_with_bit(r, ctx)?;
+    }
+    if ctx.curve_is_3d {
+        read_transformation3_d_with_bit(r, ctx)?;
+    }
+    read_parameterization(r, ctx)?;
+    r.double()?;
+    r.double()?;
+    r.character()?;
+    ctx.evaluate_schema(r, PRC_TYPE_CRV_Hyperbola)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `CrossingPointsCrvIntersection`.
+pub fn read_crossing_points_crv_intersection(r: &mut BitReader, ctx: &mut Context) -> Result<CrossingPointsCrvIntersection> {
+    ctx.enter("CrossingPointsCrvIntersection")?;
+    let position: Vector3D = read_vector3_d(r, ctx)?;
+    read_vector2_d(r, ctx)?;
+    read_vector2_d(r, ctx)?;
+    read_vector3_d(r, ctx)?;
+    let parameter: f64 = r.double()?;
+    r.double()?;
+    r.character()?;
+    ctx.leave();
+    Ok(CrossingPointsCrvIntersection {
+        position,
+        parameter,
+    })
+}
+
+/// `PRC_TYPE_CRV_Intersection`.
+pub fn read_crv_intersection(r: &mut BitReader, ctx: &mut Context) -> Result<CrvIntersection> {
+    ctx.enter("PRC_TYPE_CRV_Intersection")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_CRV_Intersection, "PRC_TYPE_CRV_Intersection")?;
+    let curve_data: ContentCurve = read_content_curve(r, ctx)?;
+    if !ctx.curve_is_3d {
+        read_transformation2_d_with_bit(r, ctx)?;
+    }
+    let mut transform3d: Option<Box<Transformation3DWithBit>> = None;
+    if ctx.curve_is_3d {
+        transform3d = Some(Box::new(read_transformation3_d_with_bit(r, ctx)?));
+    }
+    read_parameterization(r, ctx)?;
+    let surface_1: PtrSurface = read_ptr_surface(r, ctx)?;
+    let surface_2: PtrSurface = read_ptr_surface(r, ctx)?;
+    r.bool()?;
+    r.bool()?;
+    r.bool()?;
+    let number_of_crossings: u32 = r.unsigned()?;
+    let mut crossings: Vec<CrossingPointsCrvIntersection> = Vec::new();
+    let n = ctx.count(r, i64::from(number_of_crossings), 32)?;
+    ctx.charge(n as u64 * 16)?;
+    crossings.reserve(n.min(256));
+    for _ in 0..n {
+        crossings.push(read_crossing_points_crv_intersection(r, ctx)?);
+    }
+    read_vector3_d(r, ctx)?;
+    r.unsigned()?;
+    read_vector3_d(r, ctx)?;
+    r.unsigned()?;
+    r.double()?;
+    r.double()?;
+    r.bool()?;
+    ctx.evaluate_schema(r, PRC_TYPE_CRV_Intersection)?;
+    ctx.leave();
+    Ok(CrvIntersection {
+        curve_data,
+        transform3d,
+        surface_1,
+        surface_2,
+        crossings,
+    })
+}
+
+/// `PRC_TYPE_CRV_Line`.
+pub fn read_crv_line(r: &mut BitReader, ctx: &mut Context) -> Result<CrvLine> {
+    ctx.enter("PRC_TYPE_CRV_Line")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_CRV_Line, "PRC_TYPE_CRV_Line")?;
+    let curve_data: ContentCurve = read_content_curve(r, ctx)?;
+    if !ctx.curve_is_3d {
+        read_transformation2_d_with_bit(r, ctx)?;
+    }
+    let mut transform3d: Option<Box<Transformation3DWithBit>> = None;
+    if ctx.curve_is_3d {
+        transform3d = Some(Box::new(read_transformation3_d_with_bit(r, ctx)?));
+    }
+    let parameterization: Parameterization = read_parameterization(r, ctx)?;
+    ctx.evaluate_schema(r, PRC_TYPE_CRV_Line)?;
+    ctx.leave();
+    Ok(CrvLine {
+        curve_data,
+        transform3d,
+        parameterization,
+    })
+}
+
+/// `PRC_TYPE_CRV_Offset`.
+pub fn read_crv_offset(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_CRV_Offset")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_CRV_Offset, "PRC_TYPE_CRV_Offset")?;
+    read_content_curve(r, ctx)?;
+    if !ctx.curve_is_3d {
+        read_transformation2_d_with_bit(r, ctx)?;
+    }
+    if ctx.curve_is_3d {
+        read_transformation3_d_with_bit(r, ctx)?;
+    }
+    read_parameterization(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    read_vector3_d(r, ctx)?;
+    r.double()?;
+    ctx.evaluate_schema(r, PRC_TYPE_CRV_Offset)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_CRV_Parabola`.
+pub fn read_crv_parabola(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_CRV_Parabola")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_CRV_Parabola, "PRC_TYPE_CRV_Parabola")?;
+    read_content_curve(r, ctx)?;
+    if !ctx.curve_is_3d {
+        read_transformation2_d_with_bit(r, ctx)?;
+    }
+    if ctx.curve_is_3d {
+        read_transformation3_d_with_bit(r, ctx)?;
+    }
+    read_parameterization(r, ctx)?;
+    r.double()?;
+    r.character()?;
+    ctx.evaluate_schema(r, PRC_TYPE_CRV_Parabola)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_CRV_PolyLine`.
+pub fn read_crv_poly_line(r: &mut BitReader, ctx: &mut Context) -> Result<CrvPolyLine> {
+    ctx.enter("PRC_TYPE_CRV_PolyLine")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_CRV_PolyLine, "PRC_TYPE_CRV_PolyLine")?;
+    let curve_data: ContentCurve = read_content_curve(r, ctx)?;
+    if !ctx.curve_is_3d {
+        read_transformation2_d_with_bit(r, ctx)?;
+    }
+    let mut transform3d: Option<Box<Transformation3DWithBit>> = None;
+    if ctx.curve_is_3d {
+        transform3d = Some(Box::new(read_transformation3_d_with_bit(r, ctx)?));
+    }
+    let parameterization: Parameterization = read_parameterization(r, ctx)?;
+    let number_of_points: u32 = r.unsigned()?;
+    let mut points_3d: Vec<Vector3D> = Vec::new();
+    if ctx.curve_is_3d {
+        let n = ctx.count(r, i64::from(number_of_points), 6)?;
+        ctx.charge(n as u64 * 24)?;
+        points_3d.reserve(n.min(256));
+        for _ in 0..n {
+            points_3d.push(read_vector3_d(r, ctx)?);
+        }
+    }
+    if !ctx.curve_is_3d {
+        let n = ctx.count(r, i64::from(number_of_points), 4)?;
+        for _ in 0..n {
+            read_vector2_d(r, ctx)?;
+        }
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_CRV_PolyLine)?;
+    ctx.leave();
+    Ok(CrvPolyLine {
+        curve_data,
+        transform3d,
+        parameterization,
+        points_3d,
+    })
+}
+
+/// `PRC_TYPE_CRV_Transform`.
+pub fn read_crv_transform(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_CRV_Transform")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_CRV_Transform, "PRC_TYPE_CRV_Transform")?;
+    read_content_curve(r, ctx)?;
+    if !ctx.curve_is_3d {
+        read_transformation2_d_with_bit(r, ctx)?;
+    }
+    if ctx.curve_is_3d {
+        read_transformation3_d_with_bit(r, ctx)?;
+    }
+    read_parameterization(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    read_math_fct3d(r, ctx)?;
+    ctx.evaluate_schema(r, PRC_TYPE_CRV_Transform)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_CRV`.
+pub fn read_crv(r: &mut BitReader, ctx: &mut Context) -> Result<Crv> {
+    ctx.enter("PRC_TYPE_CRV")?;
+    let mut id__type = 0u32;
+    let mut id: Option<Entity> = None;
+    id__type = ctx.peek(r)?;
+    match id__type {
+        PRC_TYPE_ROOT => { read_root(r, ctx)?; }
+        PRC_TYPE_CRV_Blend02Boundary => { read_crv_blend02_boundary(r, ctx)?; }
+        PRC_TYPE_CRV_NURBS => id = Some(Entity::CrvNurbs(Box::new(read_crv_nurbs(r, ctx)?))),
+        PRC_TYPE_CRV_Circle => id = Some(Entity::CrvCircle(Box::new(read_crv_circle(r, ctx)?))),
+        PRC_TYPE_CRV_Composite => id = Some(Entity::CrvComposite(Box::new(read_crv_composite(r, ctx)?))),
+        PRC_TYPE_CRV_OnSurf => { read_crv_on_surf(r, ctx)?; }
+        PRC_TYPE_CRV_Ellipse => id = Some(Entity::CrvEllipse(Box::new(read_crv_ellipse(r, ctx)?))),
+        PRC_TYPE_CRV_Equation => { read_crv_equation(r, ctx)?; }
+        PRC_TYPE_CRV_Helix => { read_crv_helix(r, ctx)?; }
+        PRC_TYPE_CRV_Hyperbola => { read_crv_hyperbola(r, ctx)?; }
+        PRC_TYPE_CRV_Intersection => id = Some(Entity::CrvIntersection(Box::new(read_crv_intersection(r, ctx)?))),
+        PRC_TYPE_CRV_Line => id = Some(Entity::CrvLine(Box::new(read_crv_line(r, ctx)?))),
+        PRC_TYPE_CRV_Offset => { read_crv_offset(r, ctx)?; }
+        PRC_TYPE_CRV_Parabola => { read_crv_parabola(r, ctx)?; }
+        PRC_TYPE_CRV_PolyLine => id = Some(Entity::CrvPolyLine(Box::new(read_crv_poly_line(r, ctx)?))),
+        PRC_TYPE_CRV_Transform => { read_crv_transform(r, ctx)?; }
+        other => return Err(ctx.unknown_type(r, "PRC_TYPE_CRV.id", other)),
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_CRV)?;
+    ctx.leave();
+    Ok(Crv {
+        id,
+        id_type: id__type,
+    })
+}
+
+/// `PtrCurve`.
+pub fn read_ptr_curve(r: &mut BitReader, ctx: &mut Context) -> Result<PtrCurve> {
+    ctx.enter("PtrCurve")?;
+    let is_referenced: bool = r.bool()?;
+    let mut curve: Option<Box<Crv>> = None;
+    if !is_referenced {
+        curve = Some(Box::new(read_crv(r, ctx)?));
+    }
+    let mut curve_identifier: u32 = 0;
+    if is_referenced {
+        curve_identifier = r.unsigned()?;
+    }
+    ctx.leave();
+    Ok(PtrCurve {
+        is_referenced,
+        curve,
+        curve_identifier,
+    })
+}
+
+/// `PRC_TYPE_SURF_Blend01`.
+pub fn read_surf_blend01(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_SURF_Blend01")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_Blend01, "PRC_TYPE_SURF_Blend01")?;
+    read_content_surface(r, ctx)?;
+    read_transformation3_d_with_bit(r, ctx)?;
+    read_uv_parameterization(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_Blend01)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_SURF_Blend02`.
+pub fn read_surf_blend02(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_SURF_Blend02")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_Blend02, "PRC_TYPE_SURF_Blend02")?;
+    read_content_surface(r, ctx)?;
+    read_transformation3_d_with_bit(r, ctx)?;
+    read_uv_parameterization(r, ctx)?;
+    read_ptr_surface(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    read_ptr_surface(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    r.bool()?;
+    r.bool()?;
+    r.bool()?;
+    r.double()?;
+    r.double()?;
+    read_ptr_surface(r, ctx)?;
+    read_ptr_surface(r, ctx)?;
+    r.character()?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_Blend02)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_SURF_Blend03`.
+pub fn read_surf_blend03(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_SURF_Blend03")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_Blend03, "PRC_TYPE_SURF_Blend03")?;
+    read_content_surface(r, ctx)?;
+    read_transformation3_d_with_bit(r, ctx)?;
+    read_uv_parameterization(r, ctx)?;
+    // number_of_elements: https://github.com/pdf-association/pdf-issues/issues/654
+    let number_of_elements: u32 = r.unsigned()?;
+    skip_doubles(r, ctx, i64::from(number_of_elements))?;
+    skip_integers(r, ctx, i64::from(number_of_elements))?;
+    let n = ctx.count(r, i64::from(number_of_elements) * 3i64, 6)?;
+    for _ in 0..n {
+        read_vector3_d(r, ctx)?;
+    }
+    skip_doubles(r, ctx, i64::from(number_of_elements))?;
+    let n = ctx.count(r, i64::from(number_of_elements) * 3i64, 6)?;
+    for _ in 0..n {
+        read_vector3_d(r, ctx)?;
+    }
+    skip_doubles(r, ctx, i64::from(number_of_elements))?;
+    let n = ctx.count(r, i64::from(number_of_elements) * 3i64, 6)?;
+    for _ in 0..n {
+        read_vector3_d(r, ctx)?;
+    }
+    skip_doubles(r, ctx, i64::from(number_of_elements))?;
+    r.double()?;
+    r.double()?;
+    r.double()?;
+    for _ in 0..6 {
+        r.integer()?;
+    }
+    for _ in 0..3 {
+        r.character()?;
+    }
+    // number_of_supplimental_doubles: https://github.com/pdf-association/pdf-issues/issues/654
+    let number_of_supplimental_doubles: u32 = r.unsigned()?;
+    skip_doubles(r, ctx, i64::from(number_of_supplimental_doubles))?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_Blend03)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `ControlPointsNurbsSurf3`.
+pub fn read_control_points_nurbs_surf3(r: &mut BitReader, ctx: &mut Context) -> Result<ControlPointsNurbsSurf3> {
+    ctx.enter("ControlPointsNurbsSurf3")?;
+    let x: f64 = r.double()?;
+    let y: f64 = r.double()?;
+    let z: f64 = r.double()?;
+    ctx.leave();
+    Ok(ControlPointsNurbsSurf3 {
+        x,
+        y,
+        z,
+    })
+}
+
+/// `ControlPointsNurbsSurf4`.
+pub fn read_control_points_nurbs_surf4(r: &mut BitReader, ctx: &mut Context) -> Result<ControlPointsNurbsSurf4> {
+    ctx.enter("ControlPointsNurbsSurf4")?;
+    let x: f64 = r.double()?;
+    let y: f64 = r.double()?;
+    let z: f64 = r.double()?;
+    let w: f64 = r.double()?;
+    ctx.leave();
+    Ok(ControlPointsNurbsSurf4 {
+        x,
+        y,
+        z,
+        w,
+    })
+}
+
+/// `PRC_TYPE_SURF_NURBS`.
+pub fn read_surf_nurbs(r: &mut BitReader, ctx: &mut Context) -> Result<SurfNurbs> {
+    ctx.enter("PRC_TYPE_SURF_NURBS")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_NURBS, "PRC_TYPE_SURF_NURBS")?;
+    read_content_surface(r, ctx)?;
+    let is_rational: bool = r.bool()?;
+    let du: u32 = r.unsigned()?;
+    let dv: u32 = r.unsigned()?;
+    let highest_index_of_control_points_in_u: u32 = r.unsigned()?;
+    let highest_index_of_control_points_in_v: u32 = r.unsigned()?;
+    let highest_index_of_knots_in_u: u32 = r.unsigned()?;
+    let highest_index_of_knots_in_v: u32 = r.unsigned()?;
+    let mut p3: Vec<ControlPointsNurbsSurf3> = Vec::new();
+    if !is_rational {
+        let n = ctx.count(r, (i64::from(highest_index_of_control_points_in_u) + 1i64) * (i64::from(highest_index_of_control_points_in_v) + 1i64), 6)?;
+        ctx.charge(n as u64 * 24)?;
+        p3.reserve(n.min(256));
+        for _ in 0..n {
+            p3.push(read_control_points_nurbs_surf3(r, ctx)?);
+        }
+    }
+    let mut p4: Vec<ControlPointsNurbsSurf4> = Vec::new();
+    if is_rational {
+        let n = ctx.count(r, (i64::from(highest_index_of_control_points_in_u) + 1i64) * (i64::from(highest_index_of_control_points_in_v) + 1i64), 8)?;
+        ctx.charge(n as u64 * 32)?;
+        p4.reserve(n.min(256));
+        for _ in 0..n {
+            p4.push(read_control_points_nurbs_surf4(r, ctx)?);
+        }
+    }
+    let ku: Vec<f64> = read_doubles(r, ctx, i64::from(highest_index_of_knots_in_u) + 1i64)?;
+    let kv: Vec<f64> = read_doubles(r, ctx, i64::from(highest_index_of_knots_in_v) + 1i64)?;
+    r.unsigned()?;
+    r.unsigned()?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_NURBS)?;
+    ctx.leave();
+    Ok(SurfNurbs {
+        is_rational,
+        du,
+        dv,
+        highest_index_of_control_points_in_u,
+        highest_index_of_control_points_in_v,
+        p3,
+        p4,
+        ku,
+        kv,
+    })
+}
+
+/// `PRC_TYPE_SURF_Cone`.
+pub fn read_surf_cone(r: &mut BitReader, ctx: &mut Context) -> Result<SurfCone> {
+    ctx.enter("PRC_TYPE_SURF_Cone")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_Cone, "PRC_TYPE_SURF_Cone")?;
+    read_content_surface(r, ctx)?;
+    let transform: Transformation3DWithBit = read_transformation3_d_with_bit(r, ctx)?;
+    let parameterization: UVParameterization = read_uv_parameterization(r, ctx)?;
+    let radius: f64 = r.double()?;
+    let semi_angle: f64 = r.double()?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_Cone)?;
+    ctx.leave();
+    Ok(SurfCone {
+        transform,
+        parameterization,
+        radius,
+        semi_angle,
+    })
+}
+
+/// `PRC_TYPE_SURF_Cylinder`.
+pub fn read_surf_cylinder(r: &mut BitReader, ctx: &mut Context) -> Result<SurfCylinder> {
+    ctx.enter("PRC_TYPE_SURF_Cylinder")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_Cylinder, "PRC_TYPE_SURF_Cylinder")?;
+    read_content_surface(r, ctx)?;
+    let transform: Transformation3DWithBit = read_transformation3_d_with_bit(r, ctx)?;
+    let parameterization: UVParameterization = read_uv_parameterization(r, ctx)?;
+    let radius: f64 = r.double()?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_Cylinder)?;
+    ctx.leave();
+    Ok(SurfCylinder {
+        transform,
+        parameterization,
+        radius,
+    })
+}
+
+/// `PRC_TYPE_SURF_Cylindrical`.
+pub fn read_surf_cylindrical(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_SURF_Cylindrical")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_Cylindrical, "PRC_TYPE_SURF_Cylindrical")?;
+    read_content_surface(r, ctx)?;
+    read_transformation3_d_with_bit(r, ctx)?;
+    read_uv_parameterization(r, ctx)?;
+    read_ptr_surface(r, ctx)?;
+    r.double()?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_Cylindrical)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_SURF_Offset`.
+pub fn read_surf_offset(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_SURF_Offset")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_Offset, "PRC_TYPE_SURF_Offset")?;
+    read_content_surface(r, ctx)?;
+    read_transformation3_d_with_bit(r, ctx)?;
+    read_uv_parameterization(r, ctx)?;
+    read_ptr_surface(r, ctx)?;
+    r.double()?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_Offset)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_SURF_Pipe`.
+pub fn read_surf_pipe(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_SURF_Pipe")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_Pipe, "PRC_TYPE_SURF_Pipe")?;
+    read_content_surface(r, ctx)?;
+    read_transformation3_d_with_bit(r, ctx)?;
+    read_uv_parameterization(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    r.double()?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_Pipe)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_SURF_Ruled`.
+pub fn read_surf_ruled(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_SURF_Ruled")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_Ruled, "PRC_TYPE_SURF_Ruled")?;
+    read_content_surface(r, ctx)?;
+    read_transformation3_d_with_bit(r, ctx)?;
+    read_uv_parameterization(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_Ruled)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_SURF_Sphere`.
+pub fn read_surf_sphere(r: &mut BitReader, ctx: &mut Context) -> Result<SurfSphere> {
+    ctx.enter("PRC_TYPE_SURF_Sphere")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_Sphere, "PRC_TYPE_SURF_Sphere")?;
+    read_content_surface(r, ctx)?;
+    let transform: Transformation3DWithBit = read_transformation3_d_with_bit(r, ctx)?;
+    let parameterization: UVParameterization = read_uv_parameterization(r, ctx)?;
+    let radius: f64 = r.double()?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_Sphere)?;
+    ctx.leave();
+    Ok(SurfSphere {
+        transform,
+        parameterization,
+        radius,
+    })
+}
+
+/// `PRC_TYPE_SURF_Revolution`.
+pub fn read_surf_revolution(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_SURF_Revolution")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_Revolution, "PRC_TYPE_SURF_Revolution")?;
+    read_content_surface(r, ctx)?;
+    read_transformation3_d_with_bit(r, ctx)?;
+    read_uv_parameterization(r, ctx)?;
+    r.double()?;
+    read_vector3_d(r, ctx)?;
+    read_vector3_d(r, ctx)?;
+    read_vector3_d(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_Revolution)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_SURF_Extrusion`.
+pub fn read_surf_extrusion(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_SURF_Extrusion")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_Extrusion, "PRC_TYPE_SURF_Extrusion")?;
+    read_content_surface(r, ctx)?;
+    read_transformation3_d_with_bit(r, ctx)?;
+    read_uv_parameterization(r, ctx)?;
+    read_vector3_d(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_Extrusion)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_SURF_FromCurves`.
+pub fn read_surf_from_curves(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_SURF_FromCurves")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_FromCurves, "PRC_TYPE_SURF_FromCurves")?;
+    read_content_surface(r, ctx)?;
+    read_transformation3_d_with_bit(r, ctx)?;
+    read_uv_parameterization(r, ctx)?;
+    read_vector3_d(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    read_ptr_curve(r, ctx)?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_FromCurves)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_SURF_Torus`.
+pub fn read_surf_torus(r: &mut BitReader, ctx: &mut Context) -> Result<SurfTorus> {
+    ctx.enter("PRC_TYPE_SURF_Torus")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_Torus, "PRC_TYPE_SURF_Torus")?;
+    read_content_surface(r, ctx)?;
+    let transform: Transformation3DWithBit = read_transformation3_d_with_bit(r, ctx)?;
+    let parameterization: UVParameterization = read_uv_parameterization(r, ctx)?;
+    let major_radius: f64 = r.double()?;
+    let minor_radius: f64 = r.double()?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_Torus)?;
+    ctx.leave();
+    Ok(SurfTorus {
+        transform,
+        parameterization,
+        major_radius,
+        minor_radius,
+    })
+}
+
+/// `PRC_TYPE_SURF_Transform`.
+pub fn read_surf_transform(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_SURF_Transform")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_SURF_Transform, "PRC_TYPE_SURF_Transform")?;
+    read_content_surface(r, ctx)?;
+    read_transformation3_d_with_bit(r, ctx)?;
+    read_uv_parameterization(r, ctx)?;
+    read_ptr_surface(r, ctx)?;
+    read_math_fct3d(r, ctx)?;
+    ctx.evaluate_schema(r, PRC_TYPE_SURF_Transform)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_SURF`.
+pub fn read_surf(r: &mut BitReader, ctx: &mut Context) -> Result<Surf> {
+    ctx.enter("PRC_TYPE_SURF")?;
+    let mut id__type = 0u32;
+    let mut id: Option<Entity> = None;
+    id__type = ctx.peek(r)?;
+    match id__type {
+        PRC_TYPE_ROOT => { read_root(r, ctx)?; }
+        PRC_TYPE_SURF_Blend01 => { read_surf_blend01(r, ctx)?; }
+        PRC_TYPE_SURF_Blend02 => { read_surf_blend02(r, ctx)?; }
+        PRC_TYPE_SURF_Blend03 => { read_surf_blend03(r, ctx)?; }
+        PRC_TYPE_SURF_NURBS => id = Some(Entity::SurfNurbs(Box::new(read_surf_nurbs(r, ctx)?))),
+        PRC_TYPE_SURF_Cone => id = Some(Entity::SurfCone(Box::new(read_surf_cone(r, ctx)?))),
+        PRC_TYPE_SURF_Cylinder => id = Some(Entity::SurfCylinder(Box::new(read_surf_cylinder(r, ctx)?))),
+        PRC_TYPE_SURF_Cylindrical => { read_surf_cylindrical(r, ctx)?; }
+        PRC_TYPE_SURF_Offset => { read_surf_offset(r, ctx)?; }
+        PRC_TYPE_SURF_Pipe => { read_surf_pipe(r, ctx)?; }
+        PRC_TYPE_SURF_Plane => id = Some(Entity::SurfPlane(Box::new(read_surf_plane(r, ctx)?))),
+        PRC_TYPE_SURF_Ruled => { read_surf_ruled(r, ctx)?; }
+        PRC_TYPE_SURF_Sphere => id = Some(Entity::SurfSphere(Box::new(read_surf_sphere(r, ctx)?))),
+        PRC_TYPE_SURF_Revolution => { read_surf_revolution(r, ctx)?; }
+        PRC_TYPE_SURF_Extrusion => { read_surf_extrusion(r, ctx)?; }
+        PRC_TYPE_SURF_FromCurves => { read_surf_from_curves(r, ctx)?; }
+        PRC_TYPE_SURF_Torus => id = Some(Entity::SurfTorus(Box::new(read_surf_torus(r, ctx)?))),
+        PRC_TYPE_SURF_Transform => { read_surf_transform(r, ctx)?; }
+        PRC_TYPE_SURF_Blend04 => { read_surf_blend04(r, ctx)?; }
+        other => return Err(ctx.unknown_type(r, "PRC_TYPE_SURF.id", other)),
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_SURF)?;
+    ctx.leave();
+    Ok(Surf {
+        id,
+        id_type: id__type,
+    })
+}
+
+/// `PtrSurface`.
+pub fn read_ptr_surface(r: &mut BitReader, ctx: &mut Context) -> Result<PtrSurface> {
+    ctx.enter("PtrSurface")?;
+    let is_referenced: bool = r.bool()?;
+    let mut surface: Option<Box<Surf>> = None;
+    if !is_referenced {
+        surface = Some(Box::new(read_surf(r, ctx)?));
+    }
+    let mut surface_identifier: u32 = 0;
+    if is_referenced {
+        surface_identifier = r.unsigned()?;
+    }
+    ctx.leave();
+    Ok(PtrSurface {
+        is_referenced,
+        surface,
+        surface_identifier,
+    })
+}
+
+/// `ContentWireEdge`.
+pub fn read_content_wire_edge(r: &mut BitReader, ctx: &mut Context) -> Result<ContentWireEdge> {
+    ctx.enter("ContentWireEdge")?;
+    read_base_topology(r, ctx)?;
+    let ptr_curve: PtrCurve = read_ptr_curve(r, ctx)?;
+    let is_trimmed: bool = r.bool()?;
+    let mut trim_interval: Interval = Interval::default();
+    if is_trimmed {
+        trim_interval = read_interval(r, ctx)?;
+    }
+    ctx.leave();
+    Ok(ContentWireEdge {
+        ptr_curve,
+        is_trimmed,
+        trim_interval,
+    })
+}
+
+/// `PRC_TYPE_TOPO_WireEdge`.
+pub fn read_topo_wire_edge(r: &mut BitReader, ctx: &mut Context) -> Result<TopoWireEdge> {
+    ctx.enter("PRC_TYPE_TOPO_WireEdge")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_TOPO_WireEdge, "PRC_TYPE_TOPO_WireEdge")?;
+    let curve: ContentWireEdge = read_content_wire_edge(r, ctx)?;
+    ctx.evaluate_schema(r, PRC_TYPE_TOPO_WireEdge)?;
+    ctx.leave();
+    Ok(TopoWireEdge {
+        curve,
+    })
+}
+
+/// `PRC_TYPE_TOPO_Edge`.
+pub fn read_topo_edge(r: &mut BitReader, ctx: &mut Context) -> Result<TopoEdge> {
+    ctx.enter("PRC_TYPE_TOPO_Edge")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_TOPO_Edge, "PRC_TYPE_TOPO_Edge")?;
+    let wire_edge: ContentWireEdge = read_content_wire_edge(r, ctx)?;
+    let start_vertex: PtrTopology = read_ptr_topology(r, ctx)?;
+    let end_vertex: PtrTopology = read_ptr_topology(r, ctx)?;
+    let has_tolerance: bool = r.bool()?;
+    if has_tolerance {
+        r.double()?;
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_TOPO_Edge)?;
+    ctx.leave();
+    Ok(TopoEdge {
+        wire_edge,
+        start_vertex,
+        end_vertex,
+    })
+}
+
+/// `PRC_TYPE_TOPO_CoEdge`.
+pub fn read_topo_co_edge(r: &mut BitReader, ctx: &mut Context) -> Result<TopoCoEdge> {
+    ctx.enter("PRC_TYPE_TOPO_CoEdge")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_TOPO_CoEdge, "PRC_TYPE_TOPO_CoEdge")?;
+    read_base_topology(r, ctx)?;
+    let ptr_topology: PtrTopology = read_ptr_topology(r, ctx)?;
+    let ptr_curves: PtrCurve = read_ptr_curve(r, ctx)?;
+    let coedge_orientation: i8 = r.character()?;
+    let uv_orientation: i8 = r.character()?;
+    ctx.evaluate_schema(r, PRC_TYPE_TOPO_CoEdge)?;
+    ctx.leave();
+    Ok(TopoCoEdge {
+        ptr_topology,
+        ptr_curves,
+        coedge_orientation,
+        uv_orientation,
+    })
+}
+
+/// `CoedgeInLoop`.
+pub fn read_coedge_in_loop(r: &mut BitReader, ctx: &mut Context) -> Result<CoedgeInLoop> {
+    ctx.enter("CoedgeInLoop")?;
+    let next_coedge: PtrTopology = read_ptr_topology(r, ctx)?;
+    let neighbor_index: u32 = r.unsigned()?;
+    ctx.leave();
+    Ok(CoedgeInLoop {
+        next_coedge,
+        neighbor_index,
+    })
+}
+
+/// `PRC_TYPE_TOPO_Loop`.
+pub fn read_topo_loop(r: &mut BitReader, ctx: &mut Context) -> Result<TopoLoop> {
+    ctx.enter("PRC_TYPE_TOPO_Loop")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_TOPO_Loop, "PRC_TYPE_TOPO_Loop")?;
+    read_base_topology(r, ctx)?;
+    let loop_orientation: i8 = r.character()?;
+    let number_of_coedges: u32 = r.unsigned()?;
+    let mut coedge: Vec<CoedgeInLoop> = Vec::new();
+    let n = ctx.count(r, i64::from(number_of_coedges), 2)?;
+    ctx.charge(n as u64 * 16)?;
+    coedge.reserve(n.min(256));
+    for _ in 0..n {
+        coedge.push(read_coedge_in_loop(r, ctx)?);
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_TOPO_Loop)?;
+    ctx.leave();
+    Ok(TopoLoop {
+        loop_orientation,
+        coedge,
+    })
+}
+
+/// `PRC_TYPE_TOPO_Face`.
+pub fn read_topo_face(r: &mut BitReader, ctx: &mut Context) -> Result<TopoFace> {
+    ctx.enter("PRC_TYPE_TOPO_Face")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_TOPO_Face, "PRC_TYPE_TOPO_Face")?;
+    read_base_topology(r, ctx)?;
+    let surface_geometry: PtrSurface = read_ptr_surface(r, ctx)?;
+    let is_trimmed: bool = r.bool()?;
+    let mut trimmed_surface: Option<Box<Domain>> = None;
+    if is_trimmed {
+        trimmed_surface = Some(Box::new(read_domain(r, ctx)?));
+    }
+    let has_tolerance: bool = r.bool()?;
+    if has_tolerance {
+        r.double()?;
+    }
+    let number_of_loops: u32 = r.unsigned()?;
+    let index_of_outer_loop: i32 = r.integer()?;
+    let mut loops: Vec<PtrTopology> = Vec::new();
+    let n = ctx.count(r, i64::from(number_of_loops), 1)?;
+    ctx.charge(n as u64 * 56)?;
+    loops.reserve(n.min(256));
+    for _ in 0..n {
+        loops.push(read_ptr_topology(r, ctx)?);
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_TOPO_Face)?;
+    ctx.leave();
+    Ok(TopoFace {
+        surface_geometry,
+        is_trimmed,
+        trimmed_surface,
+        index_of_outer_loop,
+        loops,
+    })
+}
+
+/// `FacesInShell`.
+pub fn read_faces_in_shell(r: &mut BitReader, ctx: &mut Context) -> Result<FacesInShell> {
+    ctx.enter("FacesInShell")?;
+    let face: PtrTopology = read_ptr_topology(r, ctx)?;
+    let orientation: i8 = r.character()?;
+    ctx.leave();
+    Ok(FacesInShell {
+        face,
+        orientation,
+    })
+}
+
+/// `PRC_TYPE_TOPO_Shell`.
+pub fn read_topo_shell(r: &mut BitReader, ctx: &mut Context) -> Result<TopoShell> {
+    ctx.enter("PRC_TYPE_TOPO_Shell")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_TOPO_Shell, "PRC_TYPE_TOPO_Shell")?;
+    read_base_topology(r, ctx)?;
+    let is_closed: bool = r.bool()?;
+    let number_of_faces: u32 = r.unsigned()?;
+    let mut faces: Vec<FacesInShell> = Vec::new();
+    let n = ctx.count(r, i64::from(number_of_faces), 9)?;
+    ctx.charge(n as u64 * 16)?;
+    faces.reserve(n.min(256));
+    for _ in 0..n {
+        faces.push(read_faces_in_shell(r, ctx)?);
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_TOPO_Shell)?;
+    ctx.leave();
+    Ok(TopoShell {
+        is_closed,
+        faces,
+    })
+}
+
+/// `PRC_TYPE_TOPO_Connex`.
+pub fn read_topo_connex(r: &mut BitReader, ctx: &mut Context) -> Result<TopoConnex> {
+    ctx.enter("PRC_TYPE_TOPO_Connex")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_TOPO_Connex, "PRC_TYPE_TOPO_Connex")?;
+    read_base_topology(r, ctx)?;
+    let number_of_shells: u32 = r.unsigned()?;
+    let mut shells: Vec<PtrTopology> = Vec::new();
+    let n = ctx.count(r, i64::from(number_of_shells), 1)?;
+    ctx.charge(n as u64 * 56)?;
+    shells.reserve(n.min(256));
+    for _ in 0..n {
+        shells.push(read_ptr_topology(r, ctx)?);
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_TOPO_Connex)?;
+    ctx.leave();
+    Ok(TopoConnex {
+        shells,
+    })
+}
+
+/// `PRC_TYPE_ROOT`.
+pub fn read_root(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_ROOT")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_ROOT, "PRC_TYPE_ROOT")?;
+    ctx.evaluate_schema(r, PRC_TYPE_ROOT)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_TOPO`.
+pub fn read_topo(r: &mut BitReader, ctx: &mut Context) -> Result<Topo> {
+    ctx.enter("PRC_TYPE_TOPO")?;
+    let mut id__type = 0u32;
+    let mut id: Option<Entity> = None;
+    id__type = ctx.peek(r)?;
+    match id__type {
+        PRC_TYPE_ROOT => { read_root(r, ctx)?; }
+        PRC_TYPE_TOPO_MultipleVertex => id = Some(Entity::TopoMultipleVertex(Box::new(read_topo_multiple_vertex(r, ctx)?))),
+        PRC_TYPE_TOPO_UniqueVertex => id = Some(Entity::TopoUniqueVertex(Box::new(read_topo_unique_vertex(r, ctx)?))),
+        PRC_TYPE_TOPO_WireEdge => id = Some(Entity::TopoWireEdge(Box::new(read_topo_wire_edge(r, ctx)?))),
+        PRC_TYPE_TOPO_Edge => id = Some(Entity::TopoEdge(Box::new(read_topo_edge(r, ctx)?))),
+        PRC_TYPE_TOPO_CoEdge => id = Some(Entity::TopoCoEdge(Box::new(read_topo_co_edge(r, ctx)?))),
+        PRC_TYPE_TOPO_Loop => id = Some(Entity::TopoLoop(Box::new(read_topo_loop(r, ctx)?))),
+        PRC_TYPE_TOPO_Face => id = Some(Entity::TopoFace(Box::new(read_topo_face(r, ctx)?))),
+        PRC_TYPE_TOPO_Shell => id = Some(Entity::TopoShell(Box::new(read_topo_shell(r, ctx)?))),
+        PRC_TYPE_TOPO_Connex => id = Some(Entity::TopoConnex(Box::new(read_topo_connex(r, ctx)?))),
+        other => return Err(ctx.unknown_type(r, "PRC_TYPE_TOPO.id", other)),
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_TOPO)?;
+    ctx.leave();
+    Ok(Topo {
+        id,
+        id_type: id__type,
+    })
+}
+
+/// `PtrTopology`.
+pub fn read_ptr_topology(r: &mut BitReader, ctx: &mut Context) -> Result<PtrTopology> {
+    ctx.enter("PtrTopology")?;
+    let is_stored: bool = r.bool()?;
+    let mut topo: Option<Box<Topo>> = None;
+    if !is_stored {
+        topo = Some(Box::new(read_topo(r, ctx)?));
+    }
+    let mut topo_identifier: u32 = 0;
+    if is_stored {
+        topo_identifier = r.unsigned()?;
+    }
+    ctx.leave();
+    Ok(PtrTopology {
+        is_stored,
+        topo,
+        topo_identifier,
+    })
+}
+
+/// `PRC_TYPE_TOPO_SingleWireBody`.
+pub fn read_topo_single_wire_body(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+    ctx.enter("PRC_TYPE_TOPO_SingleWireBody")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_TOPO_SingleWireBody, "PRC_TYPE_TOPO_SingleWireBody")?;
+    read_content_body(r, ctx)?;
+    read_ptr_topology(r, ctx)?;
+    ctx.evaluate_schema(r, PRC_TYPE_TOPO_SingleWireBody)?;
+    ctx.leave();
+    Ok(())
+}
+
+/// `PRC_TYPE_TOPO_BrepData`.
+pub fn read_topo_brep_data(r: &mut BitReader, ctx: &mut Context) -> Result<TopoBrepData> {
+    ctx.enter("PRC_TYPE_TOPO_BrepData")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_TOPO_BrepData, "PRC_TYPE_TOPO_BrepData")?;
+    read_content_body(r, ctx)?;
+    let number_of_connex: u32 = r.unsigned()?;
+    let mut connex: Vec<PtrTopology> = Vec::new();
+    let n = ctx.count(r, i64::from(number_of_connex), 1)?;
+    ctx.charge(n as u64 * 56)?;
+    connex.reserve(n.min(256));
+    for _ in 0..n {
+        connex.push(read_ptr_topology(r, ctx)?);
+    }
+    // bounding_box: https://github.com/pdf-association/pdf-issues/issues/715
+    if ctx.body_has_bounding_box {
+        read_bounding_box(r, ctx)?;
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_TOPO_BrepData)?;
+    ctx.leave();
+    Ok(TopoBrepData {
+        connex,
+    })
+}
+
+/// `PRC_TYPE_TOPO_Body`.
+pub fn read_topo_body(r: &mut BitReader, ctx: &mut Context) -> Result<TopoBody> {
+    ctx.enter("PRC_TYPE_TOPO_Body")?;
+    let mut id__type = 0u32;
+    let mut id: Option<Entity> = None;
+    id__type = ctx.peek(r)?;
+    match id__type {
+        PRC_TYPE_TOPO_SingleWireBody => { read_topo_single_wire_body(r, ctx)?; }
+        PRC_TYPE_TOPO_BrepData => id = Some(Entity::TopoBrepData(Box::new(read_topo_brep_data(r, ctx)?))),
+        PRC_TYPE_TOPO_SingleWireBodyCompress => { read_topo_single_wire_body_compress(r, ctx)?; }
+        PRC_TYPE_TOPO_BrepDataCompress => id = Some(Entity::TopoBrepDataCompress(Box::new(read_topo_brep_data_compress(r, ctx)?))),
+        other => return Err(ctx.unknown_type(r, "PRC_TYPE_TOPO_Body.id", other)),
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_TOPO_Body)?;
+    ctx.leave();
+    Ok(TopoBody {
+        id,
+        id_type: id__type,
+    })
+}
+
+/// `PRC_TYPE_TOPO_Context`.
+pub fn read_topo_context(r: &mut BitReader, ctx: &mut Context) -> Result<TopoContext> {
+    ctx.enter("PRC_TYPE_TOPO_Context")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_TOPO_Context, "PRC_TYPE_TOPO_Context")?;
+    read_content_prc_base(r, ctx)?;
+    r.character()?;
+    r.double()?;
+    let tolerance: f64 = r.double()?;
+    let has_face_thickness: bool = r.bool()?;
+    if has_face_thickness {
+        r.double()?;
+    }
+    let has_scale: bool = r.bool()?;
+    let mut scale: f64 = 0.0;
+    if has_scale {
+        scale = r.double()?;
+    }
+    let number_of_bodies: u32 = r.unsigned()?;
+    let mut bodies: Vec<TopoBody> = Vec::new();
+    let n = ctx.count(r, i64::from(number_of_bodies), 1)?;
+    ctx.charge(n as u64 * 40)?;
+    bodies.reserve(n.min(256));
+    for _ in 0..n {
+        bodies.push(read_topo_body(r, ctx)?);
+    }
+    ctx.evaluate_schema(r, PRC_TYPE_TOPO_Context)?;
+    ctx.leave();
+    Ok(TopoContext {
+        tolerance,
+        has_scale,
+        scale,
+        bodies,
+    })
+}
+
+/// `FileStructureExactGeometry`.
+pub fn read_file_structure_exact_geometry(r: &mut BitReader, ctx: &mut Context) -> Result<FileStructureExactGeometry> {
+    ctx.enter("FileStructureExactGeometry")?;
+    let topo_context_count: u32 = r.unsigned()?;
+    // topo_contexts: https://github.com/pdf-association/pdf-issues/issues/532
+    let mut topo_contexts: Vec<TopoContext> = Vec::new();
+    let n = ctx.count(r, i64::from(topo_context_count), 18)?;
+    ctx.charge(n as u64 * 64)?;
+    topo_contexts.reserve(n.min(256));
+    for _ in 0..n {
+        topo_contexts.push(read_topo_context(r, ctx)?);
+    }
+    ctx.leave();
+    Ok(FileStructureExactGeometry {
+        topo_contexts,
+    })
+}
+
+/// `PRC_TYPE_ASM_FileStructureGeometry`.
+pub fn read_asm_file_structure_geometry(r: &mut BitReader, ctx: &mut Context) -> Result<AsmFileStructureGeometry> {
+    ctx.enter("PRC_TYPE_ASM_FileStructureGeometry")?;
+    let id: u32 = r.unsigned()?;
+    ctx.expect(id, PRC_TYPE_ASM_FileStructureGeometry, "PRC_TYPE_ASM_FileStructureGeometry")?;
+    read_content_prc_base(r, ctx)?;
+    let exact_geometry: FileStructureExactGeometry = read_file_structure_exact_geometry(r, ctx)?;
+    ctx.evaluate_schema(r, PRC_TYPE_ASM_FileStructureGeometry)?;
+    r.skip_user_data()?;
+    ctx.leave();
+    Ok(AsmFileStructureGeometry {
+        exact_geometry,
     })
 }

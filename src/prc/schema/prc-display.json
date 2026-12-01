@@ -1,7 +1,7 @@
 {
   // What src/prc reads of the format described by prc.json, and what it keeps: the input of
   // tools/prc_generate.py with prc.json. After Caly.Rendering.Scene3D's prc-display.json (MIT), the
-  // hooks rewritten in Rust; the exact geometry (B-rep) is not read yet, so its sections are no roots.
+  // hooks rewritten in Rust.
 
   // The entities sections start with. Everything they lead to is read, field by field.
   "roots": [
@@ -11,6 +11,12 @@
     "PRC_TYPE_ASM_FileStructureTessellation",
     "PRC_TYPE_ASM_ModelFile",
 
+    // The exact geometry: read when an item that has no tessellation needs it (the bodies of its topological contexts).
+    "PRC_TYPE_ASM_FileStructureGeometry",
+
+    // The extra geometry: read with the exact geometry, for the graphics of the faces of its bodies (a compressed body has none of its own).
+    "PRC_TYPE_ASM_FileStructureExtraGeometry",
+
     // Called by the hand-written reader of the compressed tessellation.
     "CompressedTextureParameter"
   ],
@@ -18,7 +24,14 @@
   // Structures read by hand-written code ("kept": it returns the entity; "walked": it reads past it).
   "manual": {
     "PRC_TYPE_TESS_3D_Compressed": "kept",
-    "VertexColors": "kept"
+    "VertexColors": "kept",
+
+    // Compressed bodies: almost every field of their structures has a width the file gives, which generated code cannot read.
+    "PRC_TYPE_TOPO_BrepDataCompress": "kept",
+    "PRC_TYPE_TOPO_SingleWireBodyCompress": "walked",
+
+    // prc-rs does not read this surface either.
+    "PRC_TYPE_SURF_Blend04": "walked"
   },
 
   // What is kept, per structure: the fields listed, or "*" for all. Anything else is read and dropped.
@@ -76,6 +89,69 @@
     "PRC_TYPE_RI_Set": [ "item_content", "representation_items" ],
     "RepresentationItemContent": [ "*" ],
 
+    // The exact geometry: the bodies of each topological context, as far as they are turned into something.
+    "PRC_TYPE_ASM_FileStructureGeometry": [ "exact_geometry" ],
+    "FileStructureExactGeometry": [ "topo_contexts" ],
+    "PRC_TYPE_TOPO_Context": [ "tolerance", "has_scale", "scale", "bodies" ],
+    "PRC_TYPE_TOPO_Body": [ "id" ],
+
+    // Uncompressed bodies (PRC_TYPE_TOPO_BrepData): the topology down to the vertices, with the pointers as written (an entity is
+    // stored where it is first used, and named by its number after that), and the curves and surfaces the edges and faces lie on.
+    "PRC_TYPE_TOPO_BrepData": [ "connex" ],
+    "PtrTopology": [ "*" ],
+    "PRC_TYPE_TOPO": [ "id" ],
+    "PRC_TYPE_TOPO_Connex": [ "shells" ],
+    "PRC_TYPE_TOPO_Shell": [ "is_closed", "faces" ],
+    "FacesInShell": [ "*" ],
+    "PRC_TYPE_TOPO_Face": [ "surface_geometry", "is_trimmed", "trimmed_surface", "index_of_outer_loop", "loops" ],
+    "Domain": [ "*" ],
+    "PRC_TYPE_TOPO_Loop": [ "loop_orientation", "coedge" ],
+    "CoedgeInLoop": [ "*" ],
+    "PRC_TYPE_TOPO_CoEdge": [ "ptr_topology", "ptr_curves", "coedge_orientation", "uv_orientation" ],
+    "PRC_TYPE_TOPO_Edge": [ "wire_edge", "start_vertex", "end_vertex" ],
+    "PRC_TYPE_TOPO_WireEdge": [ "curve" ],
+    "ContentWireEdge": [ "ptr_curve", "is_trimmed", "trim_interval" ],
+    "PRC_TYPE_TOPO_UniqueVertex": [ "vertex" ],
+    "PRC_TYPE_TOPO_MultipleVertex": [ "points" ],
+    "PtrCurve": [ "*" ],
+    "PRC_TYPE_CRV": [ "id" ],
+    "PtrSurface": [ "*" ],
+    "ContentCurve": [ "is_3d_flag" ],
+    "Parameterization": [ "*" ],
+    "Interval": [ "*" ],
+    "PRC_TYPE_CRV_Line": [ "curve_data", "transform3d", "parameterization" ],
+    "PRC_TYPE_CRV_Circle": [ "curve_data", "transform3d", "parameterization", "radius" ],
+    "PRC_TYPE_CRV_Ellipse": [ "curve_data", "transform3d", "parameterization", "rx", "ry" ],
+    "PRC_TYPE_CRV_NURBS": [ "curve_data", "is_rational", "degree", "p", "u" ],
+    "ControlPointsNurbsCrv": [ "*" ],
+    "PRC_TYPE_CRV_Composite": [ "curve_data", "transform3d", "parameterization", "subcurves", "is_closed" ],
+    "CompositeSubCurve": [ "*" ],
+    "PRC_TYPE_CRV_PolyLine": [ "curve_data", "transform3d", "parameterization", "points_3d" ],
+    "PRC_TYPE_CRV_Intersection": [ "curve_data", "transform3d", "surface_1", "surface_2", "crossings" ],
+    "CrossingPointsCrvIntersection": [ "position", "parameter" ],
+    "PRC_TYPE_SURF_NURBS": [ "is_rational", "du", "dv", "highest_index_of_control_points_in_u", "highest_index_of_control_points_in_v", "p3", "p4", "ku", "kv" ],
+    "ControlPointsNurbsSurf3": [ "*" ],
+    "ControlPointsNurbsSurf4": [ "*" ],
+
+    // The surface of a compressed face that lies on an uncompressed one (PRC_HCG_AnaGenericFace): the analytic kinds, with their placement.
+    "PRC_TYPE_SURF": [ "id" ],
+    "PRC_TYPE_SURF_Plane": [ "transform", "u_parameter_coeff_a", "v_parameter_coeff_a", "u_parameter_coeff_b", "v_parameter_coeff_b" ],
+    "PRC_TYPE_SURF_Cylinder": [ "transform", "parameterization", "radius" ],
+    "PRC_TYPE_SURF_Cone": [ "transform", "parameterization", "radius", "semi_angle" ],
+    "PRC_TYPE_SURF_Sphere": [ "transform", "parameterization", "radius" ],
+    "PRC_TYPE_SURF_Torus": [ "transform", "parameterization", "major_radius", "minor_radius" ],
+    // How a surface's parameters are turned into its own (the 2D curves of uncompressed coedges are in them).
+    "UVParameterization": [ "swap_uv", "suface_domain", "u_param_coeff_a", "v_param_coeff_a", "u_param_coeff_b", "v_param_coeff_b" ],
+    "Transformation3DWithBit": [ "transformation" ],
+
+    // The extra geometry: per topological context, the graphics of each face of its bodies, in the order of the bodies and of their faces.
+    "PRC_TYPE_ASM_FileStructureExtraGeometry": [ "extra_geom" ],
+    "ExtraGeometry": [ "context_data" ],
+    "ContextGraphics": [ "treat_types" ],
+    "GraphicsInformation": [ "element_type", "treat_types" ],
+    "ElementInformation": [ "*" ],
+    "ElementGraphicsBehavior": [ "*" ],
+
     "ContentBaseTessData": [ "coordinates" ],
     "PRC_TYPE_ASM_FileStructureTessellation": [ "tess" ],
     "PRC_TYPE_TESS": [ "id" ],
@@ -93,7 +169,9 @@
   "valueTypes": [
     "Name", "ContentPRCBase", "ContentPRCRefBase", "PRC_TYPE_ROOT_PRCBaseWithGraphics", "GraphicsContent",
     "ProductOccurrenceReference", "UniqueId", "RgbColor", "Vector3D", "Vector2D", "FileIdentifier", "ProductInformation",
-    "RepresentationItemContent"
+    "RepresentationItemContent",
+    "ControlPointsNurbsCrv", "ControlPointsNurbsSurf3", "ControlPointsNurbsSurf4", "Interval", "CoedgeInLoop", "FacesInShell", "CompositeSubCurve", "CrossingPointsCrvIntersection",
+    "ElementInformation", "ElementGraphicsBehavior"
   ],
 
   // Rust run after a field ("Structure.field") or around a structure ("Structure:enter", "Structure:leave").

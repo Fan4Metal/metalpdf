@@ -5,6 +5,7 @@
 //! `tools/prc_generate.py` from `schema/`.
 
 pub mod bits;
+pub mod brep;
 pub mod compressed;
 pub mod container;
 pub mod context;
@@ -19,7 +20,7 @@ pub mod types;
 
 use container::{Container, Section};
 use context::{Context, Limits};
-use generated::{AsmFileStructureTessellation, AsmFileStructureTree, AsmModelFile, FileStructureInternalGlobalData};
+use generated::{AsmFileStructureTessellation, AsmFileStructureTree, AsmModelFile, ExtraGeometry, FileStructureExactGeometry, FileStructureInternalGlobalData};
 
 pub type Vec3 = [f64; 3];
 
@@ -53,6 +54,25 @@ pub struct FileStructure {
     pub globals: FileStructureInternalGlobalData,
     pub tree: AsmFileStructureTree,
     pub tessellation: AsmFileStructureTessellation,
+    /// The exact geometry, read when a part has a solid with no
+    /// tessellation (`Geometry::WhenNeeded`).
+    pub exact_geometry: Option<FileStructureExactGeometry>,
+    /// Why it could not be read to its end: the bodies of a section follow
+    /// one another with no lengths, so one that does not read leaves the
+    /// rest out of reach.
+    pub exact_geometry_failed: Option<String>,
+    /// The graphics of the faces of the bodies, per topological context;
+    /// none when the section is absent or could not be read (the model is
+    /// then drawn without them).
+    pub extra_geometry: Option<Vec<ExtraGeometry>>,
+}
+
+/// When the exact geometry is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Geometry {
+    WhenNeeded,
+    /// Always, a failure being an error (the tests).
+    Always,
 }
 
 #[derive(Debug)]
@@ -68,6 +88,10 @@ pub struct File {
 /// (after the file's schemas), the tree and the tessellation; then the
 /// model file.
 pub fn read(data: &[u8]) -> Result<File> {
+    read_with(data, Geometry::WhenNeeded)
+}
+
+pub fn read_with(data: &[u8], geometry: Geometry) -> Result<File> {
     let limits = Limits::default();
     let mut container = Container::open(data, limits.max_inflated)?;
     // The version that decides which fields entities have is the file's.
@@ -97,6 +121,41 @@ pub fn read(data: &[u8]) -> Result<File> {
         sections.push(("Tessellation", r.bit_len(), r.position()));
         container.release(i, Section::Tessellation);
 
+        let mut exact_geometry = None;
+        let mut exact_geometry_failed = None;
+        let mut extra_geometry = None;
+        if geometry == Geometry::Always || parts_need_exact_geometry(&tree.parts) {
+            let buf = container.section(i, Section::ExactGeometry)?;
+            let mut r = bits::BitReader::new(&buf);
+            ctx.begin_section();
+            match generated::read_asm_file_structure_geometry(&mut r, &mut ctx) {
+                Ok(g) => {
+                    sections.push(("Geometry", r.bit_len(), r.position()));
+                    exact_geometry = Some(g.exact_geometry);
+                }
+                Err(e @ Error::Limit(_)) => return Err(e),
+                Err(e) if geometry == Geometry::Always => return Err(e),
+                Err(e) => exact_geometry_failed = Some(e.to_string()),
+            }
+            container.release(i, Section::ExactGeometry);
+            if exact_geometry.is_some() && container.has_section(i, Section::ExtraGeometry) {
+                let buf = container.section(i, Section::ExtraGeometry)?;
+                let mut r = bits::BitReader::new(&buf);
+                ctx.begin_section();
+                match generated::read_asm_file_structure_extra_geometry(&mut r, &mut ctx) {
+                    Ok(x) => {
+                        sections.push(("ExtraGeometry", r.bit_len(), r.position()));
+                        extra_geometry = Some(x.extra_geom);
+                    }
+                    Err(e @ Error::Limit(_)) => return Err(e),
+                    Err(e) if geometry == Geometry::Always => return Err(e),
+                    // Only the colours of faces are lost.
+                    Err(_) => {}
+                }
+                container.release(i, Section::ExtraGeometry);
+            }
+        }
+
         let info = &container.structures[i];
         structures.push(FileStructure {
             id: info.id,
@@ -104,6 +163,9 @@ pub fn read(data: &[u8]) -> Result<File> {
             globals: globals.global_data,
             tree,
             tessellation,
+            exact_geometry,
+            exact_geometry_failed,
+            extra_geometry,
         });
     }
     let buf = container.model_file()?;
@@ -113,6 +175,22 @@ pub fn read(data: &[u8]) -> Result<File> {
     let model = generated::read_asm_model_file(&mut r, &mut ctx)?;
     sections.push(("ModelFile", r.bit_len(), r.position()));
     Ok(File { structures, model, sections })
+}
+
+/// Whether a part has a solid that is drawn from its exact geometry: one
+/// that has some and no tessellation. A solid that has a tessellation is
+/// drawn from that, whatever else it has (the writer's mesh is what the
+/// document's own picture shows).
+fn parts_need_exact_geometry(parts: &[generated::AsmPartDefinition]) -> bool {
+    parts.iter().any(|p| needs_exact_geometry(&p.representation_items))
+}
+
+fn needs_exact_geometry(items: &[generated::RiRepresentationItem]) -> bool {
+    items.iter().any(|item| match &item.data {
+        Some(generated::Entity::RiBrepModel(m)) => m.exact_geometry && m.item_content.biased_index_tessellation == 0,
+        Some(generated::Entity::RiSet(s)) => needs_exact_geometry(&s.representation_items),
+        _ => false,
+    })
 }
 
 /// The scene of a PRC stream.
@@ -137,12 +215,22 @@ mod tests {
     use super::container::{Container, Section};
 
     fn sample() -> Option<Vec<u8>> {
-        let pdf = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("local/Деталь8.pdf");
+        pdf_sample("Деталь8.pdf")
+    }
+
+    /// The first artwork of a PDF in `local/`, when present.
+    fn pdf_sample(name: &str) -> Option<Vec<u8>> {
+        let pdf = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("local").join(name);
         if !pdf.exists() {
             return None;
         }
         let art = crate::pdf3d::find(&pdf).unwrap().remove(0);
         Some(crate::pdf3d::extract(&pdf, &art).unwrap())
+    }
+
+    /// Tetra4D's landing gear (CATIA V5): a part with exact geometry only.
+    fn landing_gear() -> Option<Vec<u8>> {
+        pdf_sample("3dpdf-Aero-LandingGear-V03042024.pdf")
     }
 
     /// The user's SOLIDWORKS part, when present in `local/`.
@@ -179,16 +267,34 @@ mod tests {
         assert!(mesh.normals.iter().all(|n| ((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() - 1.0).abs() < 1e-3));
     }
 
-    /// Every section of the samples read to its last byte: the user's
-    /// SOLIDWORKS part (HOOPS Publish) and media9's `epix.prc` (Asymptote).
+    /// Every section of the samples read to its last byte, the exact
+    /// geometry included: the user's SOLIDWORKS part (HOOPS Publish),
+    /// media9's `epix.prc` (Asymptote) and Tetra4D's landing gear.
     #[test]
     #[ignore]
     fn the_samples_read_to_the_end() {
         let epix = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("local/3d/media9/media9/doc/files/epix.prc");
-        let samples = [("Деталь8", sample()), ("epix", std::fs::read(epix).ok())];
+        let samples = [("Деталь8", sample()), ("epix", std::fs::read(epix).ok()), ("LandingGear", landing_gear())];
         for (label, data) in samples {
             let Some(data) = data else { continue };
-            let file = super::read(&data).unwrap_or_else(|e| panic!("{label}: {e}"));
+            let file = super::read_with(&data, super::Geometry::Always).unwrap_or_else(|e| panic!("{label}: {e}"));
+            for s in &file.structures {
+                if let Some(g) = &s.exact_geometry {
+                    for (c, context) in g.topo_contexts.iter().enumerate() {
+                        let kinds: Vec<String> = context.bodies.iter().map(|b| super::types::name_of(b.id_type)).collect();
+                        eprintln!("{label}: context {c}, tolerance {}, bodies {kinds:?}", context.tolerance);
+                        for b in &context.bodies {
+                            if let Some(super::generated::Entity::TopoBrepDataCompress(body)) = &b.id {
+                                let mut kinds = std::collections::BTreeMap::new();
+                                for f in &body.faces {
+                                    *kinds.entry(format!("{:?}", f.kind)).or_insert(0) += 1;
+                                }
+                                eprintln!("{label}:   compressed: {} faces {kinds:?}, {} vertices, {} curves, {} loops, {} NURBS", body.faces.len(), body.vertices.len(), body.curves.len(), body.loops.len(), body.nurbs.len());
+                            }
+                        }
+                    }
+                }
+            }
             for (name, total, read) in &file.sections {
                 eprintln!("{label} {name}: {read} of {total} bits");
                 assert!(total - read < 8, "{label} {name}: {read} of {total} bits read");
