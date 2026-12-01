@@ -994,7 +994,7 @@ fn model_bar(ui: &mut Ui, area: Rect, active: &mut crate::view3d::Active, art: &
     child.set_clip_rect(area.intersect(ui.clip_rect()));
     let ui = &mut child;
     let frame = egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(3, 2)).shadow(egui::epaint::Shadow::NONE);
-    frame.show(ui, |ui| {
+    let shown = frame.show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         if crate::ui::icon_button(ui, Icon::Home, false, tr!("Initial view", "Исходный вид")).clicked() {
             actions.push((k, ArtworkAction::Reset));
@@ -1048,6 +1048,11 @@ fn model_bar(ui: &mut Ui, area: Rect, active: &mut crate::view3d::Active, art: &
             }
         });
     });
+    // Over the panel the pointer is an arrow, not the model's move cross
+    // (set before, for the model under the panel).
+    if ui.ctx().pointer_hover_pos().is_some_and(|p| shown.response.rect.contains(p)) {
+        ui.ctx().set_cursor_icon(CursorIcon::Default);
+    }
     used
 }
 
