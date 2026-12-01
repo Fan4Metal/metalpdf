@@ -285,6 +285,38 @@ pub fn compressed(tess: &Tess3dCompressed, hidden_slots: &[bool]) -> Result<Mesh
     Ok(Meshed { mesh: Some(mesh), slots, has_colors: colored })
 }
 
+/// A body cut from its exact geometry as a mesh. `graphics`, when given,
+/// has the graphics of each face of the body: the faces with a style are
+/// the mesh's material slots after the first, each graphics once in the
+/// order of the faces, as for a tessellation; the others are in slot 0.
+/// `scale` takes the body's coordinates to the file's.
+pub fn brep(body: &super::brep::tessellate::BodyMesh, graphics: Option<&[FaceGraphics]>, scale: f64) -> Meshed {
+    let mut slots: Vec<FaceGraphics> = Vec::new();
+    let mut face_slot: Vec<u32> = Vec::new();
+    if let Some(graphics) = graphics {
+        let mut slot_of: HashMap<FaceGraphics, u32> = HashMap::new();
+        face_slot = graphics.iter().map(|g| {
+            if !g.has_slot() {
+                return 0;
+            }
+            *slot_of.entry(*g).or_insert_with(|| {
+                slots.push(*g);
+                slots.len() as u32
+            })
+        }).collect();
+    }
+    let triangle_slot: Vec<u32> = body.triangle_faces.iter().map(|&f| face_slot.get(f).copied().unwrap_or(0)).collect();
+    if triangle_slot.is_empty() {
+        return Meshed { mesh: None, slots, has_colors: false };
+    }
+    let points: Vec<[f64; 3]> = body.points.as_chunks::<3>().0.iter().map(|p| [p[0] * scale, p[1] * scale, p[2] * scale]).collect();
+    let normals: Vec<[f64; 3]> = body.normals.as_chunks::<3>().0.to_vec();
+    let mut corner_normal: Vec<i64> = body.corners.iter().map(|&c| i64::from(c)).collect();
+    let colors = vec![None; body.corners.len()];
+    let mesh = emit(&points, &normals, &body.corners, &mut corner_normal, &colors, &triangle_slot, slots.len(), 0.0, false);
+    Meshed { mesh: Some(mesh), slots, has_colors: false }
+}
+
 /// The mesh of triangles given corner by corner: corners that agree on
 /// point, normal and colour are one vertex, corners without a normal
 /// (`-1`) get a calculated one, triangles are grouped by slot.

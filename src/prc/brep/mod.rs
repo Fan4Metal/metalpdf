@@ -9,9 +9,30 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 pub mod compressed;
+pub mod curves;
+pub mod edges;
 pub mod math;
+pub mod nurbs;
+pub mod repair;
+pub mod styles;
+pub mod surfaces;
+pub mod tessellate;
+pub mod tolerance;
+pub mod triangulate;
 
 use math::{Frame, P3};
+
+/// Why a face could not be cut.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fail {
+    /// It names a side without ends of its own that no face has deduced
+    /// yet: tried again once every face has been.
+    Unresolved,
+    /// Its numbers do not make what they say.
+    Bad(&'static str),
+}
+
+pub type Cut<T> = std::result::Result<T, Fail>;
 
 /// The kinds of curve a body keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,6 +210,9 @@ pub struct Nurbs {
     pub weights: Option<Vec<f64>>,
     pub closed_u: bool,
     pub closed_v: bool,
+    /// The surface at a grid of parameters, made when a point is first
+    /// looked for on it (`nurbs::invert`).
+    pub grid: std::sync::OnceLock<Vec<P3>>,
 }
 
 /// A solid body as plain arrays: geometry only, no triangles. Vertices and
@@ -230,6 +254,10 @@ pub struct TopoBrepDataCompress {
     /// The NURBS surfaces of the iso and ana NURBS faces (`Face::surface`
     /// indexes them).
     pub nurbs: Vec<Nurbs>,
+    /// The parametric curves of the edges of an uncompressed body
+    /// (`CurveKind::NurbsCurve`): B-splines in space, or the 2D B-splines of
+    /// coedges on their faces' surfaces; none in a compressed one.
+    pub curve_nurbs: Vec<curves::ParamCurve>,
     /// For each entry of `coedges`, whether the loop runs along its curve
     /// against the curve's own direction (an uncompressed body's coedge
     /// orientation); none for a compressed body, which keeps no such sense.

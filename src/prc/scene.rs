@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use super::generated::{AsmProductOccurrence, Entity, FileIdentifier, GraphMaterial, RiRepresentationItem, RepresentationItemContent, Transformation3D, UniqueId};
+use super::generated::{AsmProductOccurrence, Entity, FileIdentifier, GraphMaterial, RiBrepModel, RiRepresentationItem, RepresentationItemContent, Transformation3D, UniqueId};
 use super::mesher::{self, FaceGraphics};
 use super::{Error, File, Result};
 use crate::scene3d::{IDENTITY, Mat4, Material, Node, Scene};
@@ -60,6 +60,9 @@ type StyleRef = Option<(usize, u32)>;
 type MeshKey = (usize, usize, Vec<bool>);
 /// The mesh made of it, its slots' graphics, whether it has vertex colours.
 type MadeMesh = Option<(usize, Vec<FaceGraphics>, bool)>;
+/// The mesh made of a body drawn from its exact geometry, and its slots'
+/// graphics.
+type MadeBody = Option<(usize, Vec<FaceGraphics>)>;
 
 struct Builder<'a> {
     file: &'a File,
@@ -68,11 +71,20 @@ struct Builder<'a> {
     materials: HashMap<(StyleRef, StyleRef, bool), usize>,
     meshes: HashMap<MeshKey, MadeMesh>,
     undecoded: Vec<String>,
+    /// The meshes of the bodies drawn from their exact geometry, by file
+    /// structure, topological context and body.
+    brep_meshes: HashMap<(usize, u32, u32), MadeBody>,
+    /// The faces of those bodies, and how many could not be cut.
+    brep_counts: (usize, usize),
+    brep_notes: Vec<String>,
 }
+
+/// Most corners of one body's mesh.
+const MAX_BREP_INDICES: usize = 60_000_000;
 
 /// The scene of what `read` kept of a PRC file.
 pub fn build(file: &File) -> Result<Scene> {
-    let mut b = Builder { file, scene: Scene::default(), unit: None, materials: HashMap::new(), meshes: HashMap::new(), undecoded: Vec::new() };
+    let mut b = Builder { file, scene: Scene::default(), unit: None, materials: HashMap::new(), meshes: HashMap::new(), undecoded: Vec::new(), brep_meshes: HashMap::new(), brep_counts: (0, 0), brep_notes: Vec::new() };
     // Material 0: what has no style of its own.
     b.scene.materials.push(Material::default());
     let model = &file.model;
@@ -97,6 +109,12 @@ pub fn build(file: &File) -> Result<Scene> {
     if !b.undecoded.is_empty() {
         b.scene.notes.push(format!("{} compressed meshes could not be decoded: {}", b.undecoded.len(), b.undecoded[0]));
     }
+    let (faces, left_out) = b.brep_counts;
+    if left_out > 0 {
+        b.scene.notes.push(format!("{left_out} of {faces} faces of solids could not be cut into triangles"));
+    }
+    b.brep_notes.dedup();
+    b.scene.notes.append(&mut b.brep_notes);
     Ok(b.scene)
 }
 
@@ -250,12 +268,83 @@ impl<'a> Builder<'a> {
             return Err(Error::Limit("the PRC assembly is nested too deep".into()));
         }
         match &item.data {
-            Some(Entity::RiBrepModel(m)) => self.add_content(&m.item_content, None, structure, parent, appearance, depth),
+            Some(Entity::RiBrepModel(m)) => {
+                if m.item_content.biased_index_tessellation == 0 && m.exact_geometry {
+                    return self.add_brep(m, structure, parent, appearance);
+                }
+                self.add_content(&m.item_content, None, structure, parent, appearance, depth)
+            }
             Some(Entity::RiPolyBrepModel(m)) => self.add_content(&m.item_content, None, structure, parent, appearance, depth),
             Some(Entity::RiSet(s)) => self.add_content(&s.item_content, Some(&s.representation_items), structure, parent, appearance, depth),
             // Curves, wires, points, planes, coordinate systems: not drawn.
             _ => Ok(()),
         }
+    }
+
+    /// A solid with no tessellation, drawn from the exact geometry of its
+    /// body; slot 0 is for the faces without a style of their own, a face's
+    /// style is applied over the item's as a tessellation's is.
+    fn add_brep(&mut self, solid: &RiBrepModel, structure: usize, parent: usize, mut appearance: Appearance) -> Result<()> {
+        let content = &solid.item_content;
+        let g = &content.base.graphics_content;
+        let behavior = u32::from(g.behavior_bit_field);
+        if behavior & REMOVED != 0 {
+            return Ok(());
+        }
+        self.apply(&mut appearance, structure, g.biased_index_of_line_style, behavior, true);
+        let local = self.placement(structure, content.biased_index_local_coordinate_system);
+        let name = content.base.base.base.entity_name.name.clone();
+        let visible = appearance.shown && !appearance.withheld;
+        let key = (structure, solid.index_topological_context, solid.index_body);
+        if !self.brep_meshes.contains_key(&key) {
+            let made = self.cut_body(structure, solid);
+            self.brep_meshes.insert(key, made);
+        }
+        let Some((mesh, slots)) = self.brep_meshes[&key].clone() else {
+            self.add_node(Node { parent: Some(parent), local, name, mesh: None, materials: Vec::new(), visible: false });
+            return Ok(());
+        };
+        let mut materials = vec![self.material(&appearance, false)];
+        for slot in &slots {
+            let mut of_face = appearance;
+            self.apply(&mut of_face, structure, slot.style, slot.behavior, false);
+            materials.push(self.material(&of_face, false));
+        }
+        self.add_node(Node { parent: Some(parent), local, name, mesh: Some(mesh), materials, visible });
+        Ok(())
+    }
+
+    /// The mesh of a solid's body and its slots' graphics; none when it has
+    /// no triangles or cannot be read.
+    fn cut_body(&mut self, structure: usize, solid: &RiBrepModel) -> Option<(usize, Vec<FaceGraphics>)> {
+        let file: &'a File = self.file;
+        let data = &file.structures[structure];
+        let Some(geometry) = &data.exact_geometry else {
+            let why = data.exact_geometry_failed.clone().unwrap_or_default();
+            self.brep_notes.push(format!("the exact geometry could not be read: {why}"));
+            return None;
+        };
+        // The indices count from 1 in real files (the landing gear: context
+        // 1, body 1 of one and one), though issue #532 says zero-based.
+        let (c, b) = ((solid.index_topological_context as usize).checked_sub(1)?, (solid.index_body as usize).checked_sub(1)?);
+        let context = geometry.topo_contexts.get(c)?;
+        let body = context.bodies.get(b)?;
+        let Some(Entity::TopoBrepDataCompress(brep)) = &body.id else {
+            self.brep_notes.push("solids of uncompressed exact geometry are not read yet".into());
+            return None;
+        };
+        // A context's scale takes the coordinates of its bodies to the
+        // file's (1000 in most of Caly's corpus; an unusable 0 in a few).
+        let scale = if context.has_scale && context.scale.is_finite() && context.scale > 0.0 { context.scale } else { 1.0 };
+        // The colours of single faces are in the extra geometry.
+        let graphics = super::brep::styles::of(data.extra_geometry.as_deref(), &geometry.topo_contexts, c, b);
+        let cut = super::brep::tessellate::tessellate(brep, MAX_BREP_INDICES);
+        self.brep_counts.0 += cut.counts.faces;
+        self.brep_counts.1 += cut.counts.dropped + cut.counts.unsupported;
+        let made = mesher::brep(&cut, graphics.as_deref(), scale);
+        let mesh = made.mesh?;
+        self.scene.meshes.push(mesh);
+        Some((self.scene.meshes.len() - 1, made.slots))
     }
 
     fn add_content(&mut self, content: &RepresentationItemContent, members: Option<&Vec<RiRepresentationItem>>, structure: usize, parent: usize, mut appearance: Appearance, depth: usize) -> Result<()> {

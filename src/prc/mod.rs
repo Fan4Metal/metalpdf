@@ -267,6 +267,36 @@ mod tests {
         assert!(mesh.normals.iter().all(|n| ((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() - 1.0).abs() < 1e-3));
     }
 
+    /// The compressed bodies of the samples cut into triangles: how many
+    /// faces each gives, how many are dropped.
+    #[test]
+    #[ignore]
+    fn the_bodies_are_cut() {
+        let epix = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("local/3d/media9/media9/doc/files/epix.prc");
+        for (label, data) in [("LandingGear", landing_gear()), ("epix", std::fs::read(epix).ok())] {
+            let Some(data) = data else { continue };
+            let file = super::read_with(&data, super::Geometry::Always).unwrap();
+            let (mut faces, mut dropped, mut unsupported, mut triangles) = (0, 0, 0, 0);
+            let started = std::time::Instant::now();
+            for s in &file.structures {
+                for context in s.exact_geometry.iter().flat_map(|g| &g.topo_contexts) {
+                    for b in &context.bodies {
+                        if let Some(super::generated::Entity::TopoBrepDataCompress(body)) = &b.id {
+                            let m = super::brep::tessellate::tessellate(body, usize::MAX);
+                            faces += m.counts.faces;
+                            dropped += m.counts.dropped;
+                            unsupported += m.counts.unsupported;
+                            triangles += m.counts.triangles;
+                            assert!(m.normals.chunks(3).all(|n| ((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() - 1.0).abs() < 1e-6));
+                        }
+                    }
+                }
+            }
+            eprintln!("{label}: {faces} faces, {dropped} dropped, {unsupported} unsupported, {triangles} triangles in {:?}", started.elapsed());
+            assert!(triangles > 0, "{label}");
+        }
+    }
+
     /// Every section of the samples read to its last byte, the exact
     /// geometry included: the user's SOLIDWORKS part (HOOPS Publish),
     /// media9's `epix.prc` (Asymptote) and Tetra4D's landing gear.

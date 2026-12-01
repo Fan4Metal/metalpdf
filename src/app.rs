@@ -452,7 +452,8 @@ fn read_scene(ctx: &egui::Context, send: Sender<ArtworkNews>, doc: DocId, index:
             crate::pdf3d::Format::Prc => {
                 let scene = crate::prc::scene_of(&data).map_err(|e| e.to_string())?;
                 if scene.triangle_count() == 0 {
-                    return Err(tr!("the model has no mesh to show (exact geometry only)", "в модели нет сетки для показа (только точная геометрия)").to_owned());
+                    let why = scene.notes.join("; ");
+                    return Err(tr!(format!("nothing of the model could be shown ({why})"), format!("из модели ничего не удалось показать ({why})")));
                 }
                 Ok(scene)
             }

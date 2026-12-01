@@ -147,6 +147,7 @@ impl Reader {
             face_vertices: self.face_vertices,
             generic_surfaces: self.generic_surfaces,
             nurbs: self.nurbs,
+            curve_nurbs: Vec::new(),
             coedge_reversed: None,
         })
     }
@@ -656,7 +657,7 @@ impl Reader {
         let knots_v = read_knot_vector(r, ctx, &multiplicities_v)?;
         let weights = if r.bool()? { Some(read_weights(r, points as usize)?) } else { None };
         ctx.charge(points * 24 + (knots_u.len() + knots_v.len()) as u64 * 8 + if weights.is_some() { points * 8 } else { 0 })?;
-        Ok(Nurbs { degree_u, degree_v, knots_u, knots_v, count_u, count_v, control_points, weights, closed_u, closed_v })
+        Ok(Nurbs { degree_u, degree_v, knots_u, knots_v, count_u, count_v, control_points, weights, closed_u, closed_v, grid: Default::default() })
     }
 
     /// The multiplicities of a direction: for each knot a flag that says the
