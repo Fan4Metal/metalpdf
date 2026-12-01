@@ -596,10 +596,12 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                             menu.artwork = Some(k);
                         }
                         let clip = rect.intersect(painter.clip_rect());
+                        let focused = models.focused == Some(k);
                         match models.get_mut(k) {
                             Some(active) => {
+                                let ready = matches!(active.state, crate::view3d::State::Ready(_));
                                 if let (crate::view3d::State::Ready(scene), Some(camera)) = (&active.state, active.camera.as_mut()) {
-                                    let frame3d = crate::view3d::Frame { camera: *camera, mode: active.mode, background: active.background, headlamp: active.headlamp };
+                                    let frame3d = crate::view3d::Frame { camera: *camera, mode: active.mode, background: active.background, lighting: active.lighting };
                                     painter.with_clip_rect(clip).add(crate::view3d::paint_callback(screen, active.renderer.clone(), scene.clone(), frame3d));
                                     // Drags and clicks are the model's; a right
                                     // click opens the page's menu on it.
@@ -643,6 +645,14 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                                     painter.with_clip_rect(clip).rect_filled(screen, 0.0, palette.paper);
                                     painter.with_clip_rect(clip).text(screen.center(), egui::Align2::CENTER_CENTER, tr!("Reading the 3D model…", "Чтение 3D-модели…"), egui::FontId::proportional(13.0), palette.muted);
                                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                                }
+                                // The panel, over the model under the pointer or clicked last.
+                                let area = screen.intersect(clip);
+                                let pointer_in = ui.ctx().pointer_hover_pos().is_some_and(|pt| area.contains(pt));
+                                if ready && (pointer_in || focused || models_focus == Some(k))
+                                    && model_bar(ui, area, active, art, &mut out.artwork_actions, k, ui.scope_id().with(("artwork-bar", i, k)))
+                                {
+                                    models_focus = Some(k);
                                 }
                             }
                             None => {
@@ -964,6 +974,93 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
     candidates.dedup_by_key(|(key, _, _)| *key);
     out.wanted = candidates.into_iter().map(|(k, t, _)| (k, t)).collect();
     out
+}
+
+/// The panel over a 3D model shown (under the pointer or clicked last), as
+/// Acrobat's 3D toolbar: the initial view, the document's views, the
+/// projection, the render mode, the lights and the background. `area` is
+/// the visible part of the artwork. True when the reader used it, which
+/// gives the model the focus (and keeps the panel while a menu of it is
+/// open, the pointer off the model).
+fn model_bar(ui: &mut Ui, area: Rect, active: &mut crate::view3d::Active, art: &crate::pdf3d::Artwork, actions: &mut Vec<(usize, ArtworkAction)>, k: usize, id: egui::Id) -> bool {
+    use crate::ui::icons::Icon;
+    use crate::view3d::{BACKGROUNDS, Lighting, RenderMode};
+    if area.width() < 60.0 || area.height() < 40.0 {
+        return false;
+    }
+    let mut used = false;
+    let bar = Rect::from_min_size(area.min + vec2(4.0, 4.0), vec2((area.width() - 8.0).max(0.0), 28.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    child.set_clip_rect(area.intersect(ui.clip_rect()));
+    let ui = &mut child;
+    let frame = egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(3, 2)).shadow(egui::epaint::Shadow::NONE);
+    frame.show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        if crate::ui::icon_button(ui, Icon::Home, false, tr!("Initial view", "Исходный вид")).clicked() {
+            actions.push((k, ArtworkAction::Reset));
+            used = true;
+        }
+        if !art.views.is_empty() {
+            let r = crate::ui::icon_button(ui, Icon::Camera, false, tr!("Views", "Виды"));
+            used |= r.clicked();
+            egui::Popup::menu(&r).show(|ui| {
+                for (v, view) in art.views.iter().enumerate() {
+                    let name = if view.name.is_empty() { tr!(format!("View {}", v + 1), format!("Вид {}", v + 1)) } else { view.name.clone() };
+                    if ui.button(name).clicked() {
+                        actions.push((k, ArtworkAction::View(v)));
+                    }
+                }
+            });
+        }
+        ui.separator();
+        if let Some(camera) = active.camera.as_mut() {
+            let perspective = camera.is_perspective();
+            let tip = if perspective { tr!("Perspective projection (a click: orthographic)", "Перспективная проекция (щелчок: ортогональная)") } else { tr!("Orthographic projection (a click: perspective)", "Ортогональная проекция (щелчок: перспективная)") };
+            if crate::ui::icon_button(ui, Icon::Perspective, perspective, tip).clicked() {
+                camera.set_perspective(!perspective);
+                used = true;
+            }
+        }
+        let r = crate::ui::icon_button(ui, Icon::Shading, false, tr!("Render mode", "Режим отображения"));
+        used |= r.clicked();
+        egui::Popup::menu(&r).show(|ui| {
+            for m in RenderMode::ALL {
+                ui.selectable_value(&mut active.mode, m, m.label());
+            }
+        });
+        let r = crate::ui::icon_button(ui, Icon::Light, false, tr!("Lights", "Освещение"));
+        used |= r.clicked();
+        egui::Popup::menu(&r).show(|ui| {
+            for l in Lighting::ALL {
+                ui.selectable_value(&mut active.lighting, l, l.label());
+            }
+        });
+        let r = crate::ui::icon_button(ui, Icon::Background, false, tr!("Background", "Фон"));
+        used |= r.clicked();
+        egui::Popup::menu(&r).show(|ui| {
+            let names = [tr!("White", "Белый"), tr!("Light grey", "Светло-серый"), tr!("Grey", "Серый"), tr!("Dark grey", "Тёмно-серый"), tr!("Black", "Чёрный")];
+            let document = active.initial_look.1;
+            let choices = std::iter::once((document, tr!("The document's", "Из документа"))).chain(BACKGROUNDS.into_iter().zip(names));
+            for (n, (color, name)) in choices.enumerate() {
+                if swatch_item(ui, n, color, name, active.background == color) {
+                    active.background = color;
+                }
+            }
+        });
+    });
+    used
+}
+
+/// A menu item with a square of `color` before its name.
+fn swatch_item(ui: &mut Ui, n: usize, color: [f32; 3], name: &str, selected: bool) -> bool {
+    let id = egui::IdSalt::new(("swatch", n));
+    let resp = egui::Button::new((egui::Atom::custom(id, vec2(14.0, 14.0)), name)).selected(selected).frame(selected).atom_ui(ui);
+    if let Some(r) = resp.rect(id) {
+        let c = Color32::from_rgb((color[0] * 255.0).round() as u8, (color[1] * 255.0).round() as u8, (color[2] * 255.0).round() as u8);
+        ui.painter().rect_filled(r, 2.0, c);
+        ui.painter().rect_stroke(r, 2.0, Stroke::new(1.0, ui.visuals().text_color().gamma_multiply(0.5)), StrokeKind::Inside);
+    }
+    resp.response.clicked()
 }
 
 /// The button in the middle of a 3D artwork not shown yet (a click

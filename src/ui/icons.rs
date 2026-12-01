@@ -150,6 +150,19 @@ pub enum Icon {
     /// A page with an arrow out of its right side: save as another format
     /// (MetalPDF: Word, PowerPoint).
     Export,
+    /// A house: back to the initial view (MetalPDF's 3D panel).
+    Home,
+    /// A camera: the document's views of a 3D model (MetalPDF).
+    Camera,
+    /// A box whose far face is smaller: perspective projection (MetalPDF).
+    Perspective,
+    /// A ball shaded on one side: how a 3D model is drawn (MetalPDF).
+    Shading,
+    /// A light bulb: the lights of a 3D model (MetalPDF).
+    Light,
+    /// A frame, its lower right half filled: a background colour
+    /// (MetalPDF).
+    Background,
 }
 
 impl Icon {
@@ -222,6 +235,12 @@ impl Icon {
         Icon::SelectText,
         Icon::Print,
         Icon::Export,
+        Icon::Home,
+        Icon::Camera,
+        Icon::Perspective,
+        Icon::Shading,
+        Icon::Light,
+        Icon::Background,
     ];
 }
 
@@ -489,6 +508,52 @@ pub fn paint(painter: &Painter, icon: Icon, c: Pos2, size: f32, color: Color32, 
             painter.rect_filled(rect(1.0, 0.6, 2.0, 2.8), 0.0, fill);
             round_line(painter, vec![p(-3.0, 2.0), p(6.3, 2.0)], line);
             round_line(painter, rounded(&[p(3.6, -0.7), p(6.3, 2.0), p(3.6, 4.7)], &[0.0, 0.6 * k, 0.0]), line);
+        }
+        Icon::Home => {
+            // The roof, the walls, the door.
+            round_line(painter, rounded(&[p(-6.5, -0.3), p(0.0, -6.3), p(6.5, -0.3)], &[0.0, 1.0 * k, 0.0]), line);
+            painter.add(polyline(&[(-4.5, -2.2), (-4.5, 6.0), (4.5, 6.0), (4.5, -2.2)]));
+            painter.add(polyline(&[(-1.4, 6.0), (-1.4, 2.2), (1.4, 2.2), (1.4, 6.0)]));
+        }
+        Icon::Camera => {
+            // The body, the hump of the viewfinder, the lens.
+            painter.rect_stroke(rect(-6.5, -3.0, 13.0, 9.0), 1.5 * k, line, StrokeKind::Middle);
+            painter.add(polyline(&[(-3.0, -3.0), (-2.0, -5.3), (2.0, -5.3), (3.0, -3.0)]));
+            painter.circle_stroke(p(0.0, 1.5), 2.6 * k, line);
+        }
+        Icon::Perspective => {
+            // The near face, the smaller far face up and to the right, and
+            // the three edges between them that show.
+            painter.add(closed(&[(-6.5, -2.5), (2.5, -2.5), (2.5, 6.5), (-6.5, 6.5)]));
+            painter.add(polyline(&[(-2.0, -6.5), (6.5, -6.5), (6.5, 2.0)]));
+            painter.line_segment([p(-6.5, -2.5), p(-2.0, -6.5)], line);
+            painter.line_segment([p(2.5, -2.5), p(6.5, -6.5)], line);
+            painter.line_segment([p(2.5, 6.5), p(6.5, 2.0)], line);
+        }
+        Icon::Shading => {
+            // A ball, its lower right half in shadow.
+            let r = 6.0 * k;
+            let half: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let a = -FRAC_PI_2 / 2.0 + PI * i as f32 / 16.0;
+                    c + r * vec2(a.cos(), a.sin())
+                })
+                .collect();
+            painter.add(Shape::convex_polygon(half, color, Stroke::NONE));
+            painter.circle_stroke(c, r, line);
+        }
+        Icon::Light => {
+            // The bulb, its neck and the screw's two bands.
+            painter.circle_stroke(p(0.0, -2.0), 4.5 * k, line);
+            painter.line_segment([p(-2.0, 2.0), p(-2.0, 3.8)], line);
+            painter.line_segment([p(2.0, 2.0), p(2.0, 3.8)], line);
+            painter.line_segment([p(-2.0, 3.8), p(2.0, 3.8)], line);
+            round_line(painter, vec![p(-1.2, 5.9), p(1.2, 5.9)], line);
+        }
+        Icon::Background => {
+            // A frame, its lower right half filled.
+            painter.add(solid(&[(-5.8, 4.8), (5.8, -4.8), (5.8, 4.8)], color));
+            painter.rect_stroke(rect(-6.5, -5.5, 13.0, 11.0), 1.5 * k, line, StrokeKind::Middle);
         }
         Icon::File => {
             // A page with its top right corner folded.

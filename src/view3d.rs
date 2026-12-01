@@ -157,6 +157,26 @@ impl Camera {
         self.target = add(self.target, add(scale(self.right, -dx * u), scale(self.up, dy * u)));
     }
 
+    pub fn is_perspective(&self) -> bool {
+        matches!(self.lens, Lens::Perspective { .. })
+    }
+
+    /// Switches between a perspective (30° across the same side) and an
+    /// orthographic lens, the model as large at the target as before.
+    pub fn set_perspective(&mut self, on: bool) {
+        const FOV: f64 = std::f64::consts::FRAC_PI_6;
+        match (self.lens, on) {
+            (Lens::Orthographic { extent, binding }, true) => {
+                self.distance = (extent / (2.0 * (FOV / 2.0).tan())).max(1e-9);
+                self.lens = Lens::Perspective { fov: FOV, binding };
+            }
+            (Lens::Perspective { fov, binding }, false) => {
+                self.lens = Lens::Orthographic { extent: (2.0 * (fov / 2.0).tan() * self.distance).max(1e-12), binding };
+            }
+            _ => {}
+        }
+    }
+
     /// Brings the model nearer (`factor` > 1) or further.
     pub fn zoom(&mut self, factor: f64) {
         let factor = factor.clamp(0.01, 100.0);
@@ -309,24 +329,114 @@ pub fn feature_edges(mesh: &crate::scene3d::Mesh, crease_degrees: f32) -> Vec<u3
     out
 }
 
-/// How the artwork is drawn.
+/// How the artwork is drawn (the `RM` names of a 3D view, ISO 32000-1
+/// 13.6.6, gathered into the ones drawn).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderMode {
     Solid,
     /// Solid with its edges outlined.
     SolidOutline,
+    /// The surfaces let the ones behind show through.
+    Transparent,
+    /// Light, unlit surfaces with their edges outlined, as a drawing.
+    Illustration,
     Wireframe,
 }
 
 impl RenderMode {
+    pub const ALL: [RenderMode; 5] = [RenderMode::Solid, RenderMode::SolidOutline, RenderMode::Transparent, RenderMode::Illustration, RenderMode::Wireframe];
+
     pub fn of_name(name: Option<&str>) -> RenderMode {
         match name {
-            Some("SolidOutline" | "SolidWireframe" | "Illustration" | "ShadedIllustration" | "HiddenWireframe" | "ShadedWireframe") => RenderMode::SolidOutline,
-            Some("Wireframe" | "TransparentWireframe" | "BoundingBox" | "TransparentBoundingBox" | "TransparentBoundingBoxOutline") => RenderMode::Wireframe,
+            Some("SolidOutline" | "SolidWireframe" | "HiddenWireframe" | "ShadedWireframe") => RenderMode::SolidOutline,
+            Some("Transparent" | "TransparentWireframe" | "SolidTransparent") => RenderMode::Transparent,
+            Some("Illustration" | "ShadedIllustration" | "ShadedVertices") => RenderMode::Illustration,
+            Some("Wireframe" | "BoundingBox" | "TransparentBoundingBox" | "TransparentBoundingBoxOutline") => RenderMode::Wireframe,
             _ => RenderMode::Solid,
         }
     }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RenderMode::Solid => tr!("Solid", "Сплошной"),
+            RenderMode::SolidOutline => tr!("Solid with outlines", "Сплошной с контурами"),
+            RenderMode::Transparent => tr!("Transparent", "Прозрачный"),
+            RenderMode::Illustration => tr!("Illustration", "Иллюстрация"),
+            RenderMode::Wireframe => tr!("Wireframe", "Каркас"),
+        }
+    }
 }
+
+/// The lights the model is lit by (the `LS` names of a 3D view).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lighting {
+    /// A key light from above left and a fill from the camera (the file's
+    /// own lights, `Artwork`, are not read: this stands for them).
+    Standard,
+    /// One light from the camera.
+    Headlamp,
+    /// Three white lights round the camera.
+    White,
+    /// A warm key light from above, a cool fill.
+    Day,
+    /// Dim blue lights.
+    Night,
+    /// One strong light from the side, little ambient light.
+    Hard,
+    /// No lights: the surfaces in their own colours.
+    Off,
+}
+
+/// A light in eye space: towards it, and its colour.
+type Light = ([f32; 3], [f32; 3]);
+
+impl Lighting {
+    pub const ALL: [Lighting; 7] = [Lighting::Standard, Lighting::Headlamp, Lighting::White, Lighting::Day, Lighting::Night, Lighting::Hard, Lighting::Off];
+
+    pub fn of_name(name: Option<&str>) -> Lighting {
+        match name {
+            Some("Headlamp") => Lighting::Headlamp,
+            Some("White" | "CAD") => Lighting::White,
+            Some("Day") => Lighting::Day,
+            Some("Night" | "Blue") => Lighting::Night,
+            Some("Hard") => Lighting::Hard,
+            Some("None") => Lighting::Off,
+            _ => Lighting::Standard,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Lighting::Standard => tr!("Standard lights", "Стандартное освещение"),
+            Lighting::Headlamp => tr!("Headlamp", "Налобный фонарь"),
+            Lighting::White => tr!("White lights", "Белый свет"),
+            Lighting::Day => tr!("Day lights", "Дневной свет"),
+            Lighting::Night => tr!("Night lights", "Ночной свет"),
+            Lighting::Hard => tr!("Hard light", "Резкий свет"),
+            Lighting::Off => tr!("No lights", "Без освещения"),
+        }
+    }
+
+    /// The ambient share and up to three lights.
+    fn lights(self) -> (f32, Vec<Light>) {
+        let n = |v: [f32; 3]| {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            [v[0] / l, v[1] / l, v[2] / l]
+        };
+        match self {
+            Lighting::Standard => (0.25, vec![(n([-0.5, 0.6, 0.65]), [0.7; 3]), ([0.0, 0.0, 1.0], [0.35; 3])]),
+            Lighting::Headlamp => (0.25, vec![([0.0, 0.0, 1.0], [0.85; 3])]),
+            Lighting::White => (0.2, vec![(n([-0.6, 0.5, 0.6]), [0.5; 3]), (n([0.6, 0.4, 0.6]), [0.4; 3]), (n([0.0, -0.6, 0.6]), [0.3; 3])]),
+            Lighting::Day => (0.3, vec![(n([-0.4, 0.8, 0.5]), [0.85, 0.8, 0.7]), (n([0.6, -0.2, 0.7]), [0.25, 0.3, 0.4])]),
+            Lighting::Night => (0.1, vec![(n([0.3, 0.7, 0.6]), [0.3, 0.35, 0.6]), (n([-0.5, -0.2, 0.8]), [0.1, 0.12, 0.25])]),
+            Lighting::Hard => (0.08, vec![(n([-0.7, 0.5, 0.6]), [1.1; 3])]),
+            Lighting::Off => (0.0, Vec::new()),
+        }
+    }
+}
+
+/// The backgrounds offered besides the document's.
+pub const BACKGROUNDS: [[f32; 3]; 5] = [[1.0, 1.0, 1.0], [0.85, 0.85, 0.85], [0.5, 0.5, 0.5], [0.2, 0.2, 0.2], [0.0, 0.0, 0.0]];
 
 /// What a frame needs besides the scene.
 #[derive(Clone, Copy, Debug)]
@@ -334,9 +444,7 @@ pub struct Frame {
     pub camera: Camera,
     pub mode: RenderMode,
     pub background: [f32; 3],
-    /// The light comes from the camera (`Headlamp`); else a key light from
-    /// above left and a fill from the camera.
-    pub headlamp: bool,
+    pub lighting: Lighting,
 }
 
 /// GL objects to delete once the frame that may draw them is painted.
@@ -402,7 +510,12 @@ struct Program {
     use_colors: Option<glow::UniformLocation>,
     flat: Option<glow::UniformLocation>,
     flat_color: Option<glow::UniformLocation>,
-    headlamp: Option<glow::UniformLocation>,
+    lights: Option<glow::UniformLocation>,
+    light_dir: Option<glow::UniformLocation>,
+    light_color: Option<glow::UniformLocation>,
+    ambient_share: Option<glow::UniformLocation>,
+    unlit: Option<glow::UniformLocation>,
+    whiten: Option<glow::UniformLocation>,
 }
 
 impl Drop for Renderer {
@@ -457,7 +570,12 @@ uniform float u_shininess;
 uniform bool u_use_colors;
 uniform bool u_flat;
 uniform vec4 u_flat_color;
-uniform bool u_headlamp;
+uniform int u_lights;
+uniform vec3 u_light_dir[3];
+uniform vec3 u_light_color[3];
+uniform float u_ambient_share;
+uniform bool u_unlit;
+uniform float u_whiten;
 out vec4 o_color;
 vec3 light(vec3 n, vec3 v, vec3 l, vec3 color, vec3 diffuse) {
     float d = max(dot(n, l), 0.0);
@@ -470,20 +588,23 @@ void main() {
         o_color = u_flat_color;
         return;
     }
-    vec3 n = normalize(v_normal);
-    // Both sides of a surface are lit: CAD meshes are not always closed or
-    // wound one way.
-    if (!gl_FrontFacing) n = -n;
-    vec3 v = normalize(-v_eye);
     vec3 diffuse = u_use_colors ? v_color.rgb : u_diffuse;
-    vec3 c = u_emissive + u_ambient * 0.25;
-    if (u_headlamp) {
-        c += light(n, v, vec3(0.0, 0.0, 1.0), vec3(0.85), diffuse);
+    float alpha = u_opacity * (u_use_colors ? v_color.a : 1.0);
+    vec3 c;
+    if (u_unlit) {
+        c = diffuse + u_emissive;
     } else {
-        c += light(n, v, normalize(vec3(-0.5, 0.6, 0.65)), vec3(0.7), diffuse);
-        c += light(n, v, vec3(0.0, 0.0, 1.0), vec3(0.35), diffuse);
+        vec3 n = normalize(v_normal);
+        // Both sides of a surface are lit: CAD meshes are not always closed
+        // or wound one way.
+        if (!gl_FrontFacing) n = -n;
+        vec3 v = normalize(-v_eye);
+        c = u_emissive + u_ambient * u_ambient_share;
+        for (int i = 0; i < u_lights; i++) {
+            c += light(n, v, u_light_dir[i], u_light_color[i], diffuse);
+        }
     }
-    o_color = vec4(c, u_opacity * (u_use_colors ? v_color.a : 1.0));
+    o_color = vec4(mix(c, vec3(1.0), u_whiten), alpha);
 }
 "#;
 
@@ -534,7 +655,12 @@ impl Renderer {
                 use_colors: u("u_use_colors"),
                 flat: u("u_flat"),
                 flat_color: u("u_flat_color"),
-                headlamp: u("u_headlamp"),
+                lights: u("u_lights"),
+                light_dir: u("u_light_dir"),
+                light_color: u("u_light_color"),
+                ambient_share: u("u_ambient_share"),
+                unlit: u("u_unlit"),
+                whiten: u("u_whiten"),
             })
         }
     }
@@ -688,7 +814,25 @@ impl Renderer {
             let part = sub_view(nx(shown[0]), nx(shown[0] + shown[2]), ny(shown[1]), ny(shown[1] + shown[3]));
             let projection = crate::scene3d::mul(&part, &projection);
             let view = frame.camera.view_matrix();
-            gl.uniform_1_i32(p.headlamp.as_ref(), i32::from(frame.headlamp));
+            let (ambient_share, lights) = frame.lighting.lights();
+            let mut dirs = [0.0f32; 9];
+            let mut colors = [0.0f32; 9];
+            for (i, (d, c)) in lights.iter().take(3).enumerate() {
+                dirs[i * 3..i * 3 + 3].copy_from_slice(d);
+                colors[i * 3..i * 3 + 3].copy_from_slice(c);
+            }
+            gl.uniform_1_i32(p.lights.as_ref(), lights.len().min(3) as i32);
+            gl.uniform_3_f32_slice(p.light_dir.as_ref(), &dirs);
+            gl.uniform_3_f32_slice(p.light_color.as_ref(), &colors);
+            gl.uniform_1_f32(p.ambient_share.as_ref(), ambient_share);
+            let illustration = frame.mode == RenderMode::Illustration;
+            gl.uniform_1_i32(p.unlit.as_ref(), i32::from(illustration || frame.lighting == Lighting::Off));
+            gl.uniform_1_f32(p.whiten.as_ref(), if illustration { 0.75 } else { 0.0 });
+            // The surfaces' share of light let through, the outline's colour
+            // against the background.
+            let see_through = if frame.mode == RenderMode::Transparent { 0.35 } else { 1.0 };
+            let dark_background = 0.3 * bg[0] + 0.59 * bg[1] + 0.11 * bg[2] < 0.4;
+            let edge = if dark_background { 0.85 } else { 0.0 };
 
             let world = scene.world_matrices();
             let shown_nodes = scene.shown();
@@ -714,7 +858,8 @@ impl Renderer {
                         gl.polygon_offset(1.0, 1.0);
                         for part in &mesh.parts {
                             let material = node.materials.get(part.slot as usize).or(node.materials.first()).and_then(|&k| scene.materials.get(k)).copied().unwrap_or_default();
-                            let transparent = material.opacity < 0.999;
+                            let opacity = material.opacity * see_through;
+                            let transparent = opacity < 0.999;
                             if transparent != (pass == 1) {
                                 continue;
                             }
@@ -722,18 +867,18 @@ impl Renderer {
                             gl.uniform_3_f32_slice(p.diffuse.as_ref(), &material.diffuse);
                             gl.uniform_3_f32_slice(p.specular.as_ref(), &material.specular);
                             gl.uniform_3_f32_slice(p.emissive.as_ref(), &material.emissive);
-                            gl.uniform_1_f32(p.opacity.as_ref(), material.opacity);
+                            gl.uniform_1_f32(p.opacity.as_ref(), opacity);
                             gl.uniform_1_f32(p.shininess.as_ref(), (32.0 * material.reflectivity).max(1.0));
                             gl.uniform_1_i32(p.use_colors.as_ref(), i32::from(material.vertex_colors && !mesh.colors.is_empty()));
                             gl.draw_elements(glow::TRIANGLES, part.count as i32, glow::UNSIGNED_INT, part.start as i32 * 4);
                         }
                         gl.disable(glow::POLYGON_OFFSET_FILL);
                     }
-                    if pass == 0 && frame.mode != RenderMode::Solid
+                    if pass == 0 && matches!(frame.mode, RenderMode::SolidOutline | RenderMode::Illustration | RenderMode::Wireframe)
                         && let Some((edges, count)) = gpu.edges
                     {
                         gl.uniform_1_i32(p.flat.as_ref(), 1);
-                        gl.uniform_4_f32(p.flat_color.as_ref(), 0.0, 0.0, 0.0, 1.0);
+                        gl.uniform_4_f32(p.flat_color.as_ref(), edge, edge, edge, 1.0);
                         gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(edges));
                         gl.draw_elements(glow::LINES, count, glow::UNSIGNED_INT, 0);
                         // The VAO's own index buffer back for the triangles.
@@ -795,7 +940,20 @@ pub struct Active {
     pub renderer: Shared,
     pub mode: RenderMode,
     pub background: [f32; 3],
-    pub headlamp: bool,
+    pub lighting: Lighting,
+    /// Mode, background and lights of the initial view, for "Initial
+    /// view" (the panel's choices are put back too).
+    pub initial_look: (RenderMode, [f32; 3], Lighting),
+}
+
+impl Active {
+    fn look_of(view: Option<&View>) -> (RenderMode, [f32; 3], Lighting) {
+        (
+            RenderMode::of_name(view.and_then(|v| v.render_mode.as_deref())),
+            view.and_then(|v| v.background).unwrap_or([1.0, 1.0, 1.0]),
+            Lighting::of_name(view.and_then(|v| v.lighting.as_deref())),
+        )
+    }
 }
 
 pub enum State {
@@ -841,7 +999,7 @@ impl Models {
         if self.get(index).is_some() {
             return;
         }
-        let view = artwork.initial.as_ref();
+        let look = Active::look_of(artwork.initial.as_ref());
         self.failed.remove(&index);
         self.dismissed.remove(&index);
         self.active.push(Active {
@@ -850,9 +1008,10 @@ impl Models {
             camera: None,
             initial: None,
             renderer: Shared::default(),
-            mode: RenderMode::of_name(view.and_then(|v| v.render_mode.as_deref())),
-            background: view.and_then(|v| v.background).unwrap_or([1.0, 1.0, 1.0]),
-            headlamp: view.and_then(|v| v.lighting.as_deref()) == Some("Headlamp"),
+            mode: look.0,
+            background: look.1,
+            lighting: look.2,
+            initial_look: look,
         });
     }
 
@@ -891,12 +1050,15 @@ impl Models {
             },
         };
         a.camera = Some(camera);
-        if let Some(v) = view {
-            a.mode = RenderMode::of_name(v.render_mode.as_deref());
-            if let Some(bg) = v.background {
-                a.background = bg;
+        match view {
+            Some(v) => {
+                a.mode = RenderMode::of_name(v.render_mode.as_deref());
+                if let Some(bg) = v.background {
+                    a.background = bg;
+                }
+                a.lighting = Lighting::of_name(v.lighting.as_deref());
             }
-            a.headlamp = v.lighting.as_deref() == Some("Headlamp");
+            None => (a.mode, a.background, a.lighting) = a.initial_look,
         }
     }
 }
@@ -929,6 +1091,20 @@ mod tests {
 
     fn view(c2w: [f32; 12], orbit: f32, projection: Projection) -> View {
         View { name: String::new(), internal_name: None, c2w: Some(c2w), orbit: Some(orbit), projection: Some(projection), background: None, render_mode: None, lighting: None }
+    }
+
+    #[test]
+    fn switching_the_lens_keeps_the_size_at_the_target() {
+        let v = view([-1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, -27.0, 0.0], 27.0, Projection::Orthographic { scale: 0.05, binding: Binding::Min });
+        let mut c = Camera::of_view(Some(&v), None);
+        assert!(!c.is_perspective());
+        let before = c.units_per_pixel(400.0, 300.0);
+        c.set_perspective(true);
+        assert!(c.is_perspective());
+        assert!((c.units_per_pixel(400.0, 300.0) - before).abs() < 1e-9 * before.max(1.0));
+        c.set_perspective(false);
+        assert!(!c.is_perspective());
+        assert!((c.units_per_pixel(400.0, 300.0) - before).abs() < 1e-9 * before.max(1.0));
     }
 
     #[test]
