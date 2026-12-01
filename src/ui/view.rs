@@ -82,6 +82,8 @@ pub struct MenuContext {
     pub image: Option<(usize, usize, [f32; 4])>,
     /// There is a selection to copy.
     pub selection: bool,
+    /// A 3D artwork: its index in `DocState::artworks`.
+    pub artwork: Option<usize>,
 }
 
 /// What the page area tells the app.
@@ -100,6 +102,8 @@ pub struct ViewOutput {
     pub copy_image: Option<(usize, usize)>,
     /// The print dialog asked for.
     pub print: bool,
+    /// Save the 3D artwork's model (its index in `DocState::artworks`).
+    pub save_artwork: Option<usize>,
     /// The renders wanted, most urgent first: `(key, tier)`.
     pub wanted: Vec<(RenderKey, u8)>,
     /// The pages in view.
@@ -554,6 +558,38 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                         }
                     }
                 }
+                // 3D artworks: a badge in the corner, which names the model
+                // when hovered; the context menu over the artwork saves it.
+                if let (Some(artworks), Some(text)) = (tab.doc.artworks.as_ref(), text) {
+                    for (k, art) in artworks.iter().enumerate().filter(|(_, a)| a.page == i) {
+                        let screen = page_rect_to_screen(text.rect_to_page(art.rect), turns, size, rect);
+                        if !screen.is_positive() {
+                            continue;
+                        }
+                        let badge = Rect::from_min_size(screen.min + vec2(4.0, 4.0), vec2(24.0, 16.0)).intersect(screen);
+                        let hint = ui.interact(badge, ui.scope_id().with(("artwork-badge", i, k)), Sense::hover());
+                        let fill = if hint.hovered() { palette.accent } else { palette.accent.gamma_multiply(0.8) };
+                        painter.rect_filled(badge, 3.0, fill);
+                        painter.text(badge.center(), egui::Align2::CENTER_CENTER, "3D", egui::FontId::proportional(11.0), Color32::WHITE);
+                        if hint.hovered() {
+                            painter.rect_stroke(screen, 0.0, Stroke::new(1.0, palette.accent), StrokeKind::Outside);
+                        }
+                        hint.on_hover_ui(|ui| {
+                            let kind = art.format.name();
+                            ui.label(RichText::new(tr!(format!("3D model ({kind})"), format!("3D-модель ({kind})"))).strong());
+                            if !art.name.is_empty() {
+                                ui.label(&art.name);
+                            }
+                            ui.label(tr!(
+                                "Viewing 3D models is not supported yet; the model can be saved from the context menu.",
+                                "Просмотр 3D-моделей пока не поддерживается; модель можно сохранить из контекстного меню."
+                            ));
+                        });
+                        if menu_opened && pointer.is_some_and(|pt| screen.contains(pt)) {
+                            menu.artwork = Some(k);
+                        }
+                    }
+                }
                 // The pointer over the page: text under it, links.
                 if let Some(pt) = pointer
                     && rect.contains(pt)
@@ -599,6 +635,13 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                 if let Some((page, object)) = menu.text {
                     if item(ui, true, tr!("Edit the text", "Изменить текст"), "") {
                         out.edit_click = Some((page, object));
+                        ui.close();
+                    }
+                    ui.separator();
+                }
+                if let Some(k) = menu.artwork {
+                    if item(ui, true, tr!("Save the 3D model…", "Сохранить 3D-модель…"), "") {
+                        out.save_artwork = Some(k);
                         ui.close();
                     }
                     ui.separator();

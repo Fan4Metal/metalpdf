@@ -29,6 +29,8 @@ pub enum Ask {
     /// Where to save a tab's document as a Word document or a PowerPoint
     /// presentation.
     Export { tab: u64, format: crate::export::Format },
+    /// Where to save the model of 3D artwork `index` of a tab's document.
+    SaveArtwork { tab: u64, index: usize },
 }
 
 impl Ask {
@@ -40,6 +42,7 @@ impl Ask {
             Ask::ReplaceImage { .. } => "replace image",
             Ask::ImportPdf { .. } => "import pages",
             Ask::Export { .. } => "export",
+            Ask::SaveArtwork { .. } => "save 3D model",
         }
     }
 }

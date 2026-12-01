@@ -38,6 +38,7 @@ mod export;
 mod fonts;
 mod icon;
 mod layout;
+mod pdf3d;
 mod pdfium;
 mod pixels;
 mod placement;

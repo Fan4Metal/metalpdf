@@ -425,6 +425,24 @@ pub struct App {
     modal_window: Option<u64>,
     /// The sidebar as it was before a search showed its hits in it.
     sidebar_before_search: Option<(bool, crate::settings::SidebarTab)>,
+    /// What the threads looking for 3D artwork and saving models say.
+    artwork_news: (Sender<ArtworkNews>, Receiver<ArtworkNews>),
+}
+
+/// From the threads that read 3D artwork off the files.
+enum ArtworkNews {
+    /// The artworks of a document.
+    Found { doc: DocId, result: Result<Vec<crate::pdf3d::Artwork>, String> },
+    /// A model was written to `path`.
+    Saved { doc: DocId, path: PathBuf, result: Result<(), String> },
+}
+
+/// A file name for `name` in a dialog: what Windows refuses in names
+/// taken out, the length bounded.
+fn file_name_part(name: &str) -> String {
+    let cleaned: String = name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
+    let trimmed = cleaned.trim().trim_end_matches('.');
+    trimmed.chars().take(80).collect()
 }
 
 /// Closed tabs Ctrl+Shift+T can open again.
@@ -603,6 +621,7 @@ impl App {
             root_close_handled: false,
             close_after_save: None,
             modal_window: None,
+            artwork_news: std::sync::mpsc::channel(),
         };
         // The tabs: the active one is being opened by the engine already
         // under `first_id`; the others are asked for now.
@@ -827,6 +846,118 @@ impl App {
                 return;
             }
         }
+    }
+
+    /// Look for the 3D artwork of every document that opened since the
+    /// last frame, each on a thread of its own: reading the page tree of a
+    /// large file takes a while, and PDFium is not involved.
+    fn find_artworks(&mut self, ctx: &egui::Context) {
+        let send = &self.artwork_news.0;
+        for tab in self.windows.iter_mut().flat_map(|w| w.tabs.iter_mut()) {
+            if !tab.doc.ready() || tab.doc.artworks_asked {
+                continue;
+            }
+            tab.doc.artworks_asked = true;
+            let (doc, path, send, ctx) = (tab.doc.id, tab.path.clone(), send.clone(), ctx.clone());
+            let spawned = std::thread::Builder::new().name("3D artwork".into()).spawn(move || {
+                let started = Instant::now();
+                let result = crate::pdf3d::find(&path).map_err(|e| e.to_string());
+                match &result {
+                    Ok(found) => log::debug!("3D artwork: {} found in {:.1} ms", found.len(), started.elapsed().as_secs_f64() * 1e3),
+                    Err(e) => log::debug!("3D artwork not looked for: {e}"),
+                }
+                // Only what there is goes to the UI.
+                if result.as_ref().is_ok_and(|f| !f.is_empty()) {
+                    let _ = send.send(ArtworkNews::Found { doc, result });
+                    ctx.request_repaint();
+                }
+            });
+            if let Err(e) = spawned {
+                log::warn!("cannot look for 3D artwork: {e}");
+            }
+        }
+    }
+
+    /// Take what the 3D artwork threads found or saved.
+    fn poll_artworks(&mut self) {
+        while let Ok(news) = self.artwork_news.1.try_recv() {
+            match news {
+                ArtworkNews::Found { doc, result } => {
+                    if let Some(tab) = self.windows.iter_mut().flat_map(|w| w.tabs.iter_mut()).find(|t| t.doc.id == doc)
+                        && let Ok(found) = result
+                    {
+                        tab.doc.artworks = Some(Arc::new(found));
+                    }
+                }
+                ArtworkNews::Saved { doc, path, result } => {
+                    if let Some(tab) = self.windows.iter_mut().flat_map(|w| w.tabs.iter_mut()).find(|t| t.doc.id == doc) {
+                        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                        tab.notify(match result {
+                            Ok(()) => tr!(format!("3D model saved as {name}"), format!("3D-модель сохранена как {name}")),
+                            Err(e) => tr!(format!("The 3D model could not be saved: {e}"), format!("Не удалось сохранить 3D-модель: {e}")),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ask where to save the model of artwork `index` of tab `tab`.
+    fn save_artwork_dialog(&mut self, ctx: &egui::Context, tab: u64, index: usize) {
+        let hwnd = self.windows[self.current].hwnd;
+        let Some(t) = self.all_tabs().find(|t| t.id == tab) else { return };
+        let Some(art) = t.doc.artworks.as_ref().and_then(|a| a.get(index)).cloned() else { return };
+        let path = t.path.clone();
+        self.dialogs.start(
+            ctx,
+            hwnd,
+            Ask::SaveArtwork { tab, index },
+            move || {
+                let ext = art.format.extension();
+                let mut dialog = rfd::FileDialog::new();
+                if art.format != crate::pdf3d::Format::Unknown {
+                    dialog = dialog.add_filter(format!("{} 3D", art.format.name()), &[ext]);
+                }
+                if let Some(folder) = path.parent() {
+                    dialog = dialog.set_directory(folder);
+                }
+                // The asset's own name; else the document's, with the
+                // annotation's if it has one.
+                let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = match art.file_name.as_deref().map(file_name_part).filter(|n| !n.is_empty()) {
+                    Some(n) => n,
+                    None if art.name.is_empty() => format!("{} 3D.{ext}", file_name_part(&stem)),
+                    None => format!("{} - {}.{ext}", file_name_part(&stem), file_name_part(&art.name)),
+                };
+                dialog.set_file_name(name)
+            },
+            crate::dialog::save_file,
+        );
+    }
+
+    /// Write the model of artwork `index` of tab `tab` to `target`, on a
+    /// thread of its own.
+    fn save_artwork(&mut self, ctx: &egui::Context, tab: u64, index: usize, target: PathBuf) {
+        let Some(t) = self.all_tabs().find(|t| t.id == tab) else { return };
+        let Some(art) = t.doc.artworks.as_ref().and_then(|a| a.get(index)).cloned() else { return };
+        let (doc, source, send, ctx) = (t.doc.id, t.path.clone(), self.artwork_news.0.clone(), ctx.clone());
+        let _ = std::thread::Builder::new().name("3D model save".into()).spawn(move || {
+            let result = crate::pdf3d::extract(&source, &art).map_err(|e| e.to_string()).and_then(|data| {
+                // No extension given: the format's.
+                let format = match art.format {
+                    crate::pdf3d::Format::Unknown => crate::pdf3d::Format::sniff(&data),
+                    f => f,
+                };
+                let path = if target.extension().is_none() { target.with_extension(format.extension()) } else { target.clone() };
+                std::fs::write(&path, &data).map(|()| path).map_err(|e| e.to_string())
+            });
+            let (path, result) = match result {
+                Ok(path) => (path, Ok(())),
+                Err(e) => (target, Err(e)),
+            };
+            let _ = send.send(ArtworkNews::Saved { doc, path, result });
+            ctx.request_repaint();
+        });
     }
 
     /// Open the tab's file again after it was saved over: the viewed
@@ -2482,6 +2613,7 @@ impl App {
         let frame = self.frame;
         let engine = &self.engine;
         let mut replace_image = None;
+        let mut save_artwork = None;
         let ppp = ui.ctx().pixels_per_point();
         let cursor = self.windows[cur].hwnd.and_then(crate::win::cursor_pos).map(|[x, y]| egui::pos2(x / ppp, y / ppp));
         let Some(tab) = self.windows[cur].active_tab_mut() else {
@@ -2583,6 +2715,9 @@ impl App {
                 if let Some(text) = out.copy_text {
                     ui.ctx().copy_text(text);
                 }
+                if let Some(index) = out.save_artwork {
+                    save_artwork = Some((tab.id, index));
+                }
                 if let Some((page, object)) = out.copy_image {
                     engine.request(Request::ImagePixels { id: tab.doc.id, page, object });
                 }
@@ -2620,6 +2755,9 @@ impl App {
                 }
                 if let Some((tab, page, object)) = replace_image {
                     self.replace_image_dialog(ui.ctx(), tab, page, object);
+                }
+                if let Some((tab, index)) = save_artwork {
+                    self.save_artwork_dialog(ui.ctx(), tab, index);
                 }
                 if out.print {
                     self.open_print(ui.ctx());
@@ -2968,6 +3106,8 @@ impl eframe::App for App {
         self.updates.poll();
         self.uncloak(&ctx);
         self.poll_engine(&ctx);
+        self.find_artworks(&ctx);
+        self.poll_artworks();
         self.upload_pending(frame);
         if let Some(answer) = self.dialogs.take() {
             match answer.ask {
@@ -3011,6 +3151,11 @@ impl eframe::App for App {
                             self.engine.request(Request::Export { id, path, format });
                             self.exporting = Some((id, format, 0, count));
                         }
+                    }
+                }
+                Ask::SaveArtwork { tab, index } => {
+                    if let Some(path) = answer.paths.first() {
+                        self.save_artwork(&ctx, tab, index, path.clone());
                     }
                 }
                 Ask::ReplaceImage { tab, page, object } => {

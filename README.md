@@ -34,6 +34,7 @@ MetalPDF is a PDF viewer built around one idea: a document should be on screen t
 - **Editing** (experimental): the text of a line changed in place, pictures moved, resized, replaced or removed, pages inserted, replaced or deleted, and the document saved (see [Editing text, pictures and pages](#editing-text-pictures-and-pages)).
 - **Printing** with a preview of each sheet: the printer, its paper, orientation and sides, the pages, copies and scale, the printer's own settings behind Properties (see [Printing](#printing)).
 - **Saving as Word or PowerPoint**: a document is written as an editable `.docx` (flowing paragraphs, headings, lists, columns, tables, pictures) or `.pptx` (a slide a page, laid out as the page), by the program itself, without Office (see [Saving as Word or PowerPoint](#saving-as-word-or-powerpoint)).
+- **3D models** (U3D and PRC, in 3D and RichMedia annotations) are marked with a "3D" badge naming the model; the model can be saved to a file from the context menu. Viewing them is not supported yet.
 - **Explorer thumbnails**: with MetalPDF the default program for PDF files, Explorer shows the files' first pages instead of icons.
 - **Forms** are drawn with their field contents; **encrypted** documents ask for their password.
 - **Light, dark or system theme**; the dark theme grey or near black.
@@ -132,7 +133,7 @@ Text is selected by dragging over it, across pages too, and copied with `Ctrl+C`
 <details>
 <summary>The context menu and the two tools</summary>
 
-- **The right button over the pages** opens a menu: copy the selection, select the page, copy the picture under the pointer (to the clipboard, at its own resolution, as shown: masks and transparency applied), open a link or copy its address, the tools, and in the editing mode the text run or the picture under the pointer.
+- **The right button over the pages** opens a menu: copy the selection, select the page, copy the picture under the pointer (to the clipboard, at its own resolution, as shown: masks and transparency applied), open a link or copy its address, save the 3D model under the pointer (`.prc` or `.u3d`), the tools, and in the editing mode the text run or the picture under the pointer.
 - **The tools** are on the toolbar: with the text tool (`V`) dragging selects text; with the hand (`H`) dragging scrolls the pages, which coast on when let go, and in single-page mode a drag pulled well past the page's edge turns the page, either way. A double click selects the word under the pointer with either.
 
 </details>

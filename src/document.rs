@@ -110,6 +110,12 @@ pub struct DocState {
     pub edits: usize,
     /// Edits made since the last save.
     pub modified: bool,
+    /// The 3D artworks of the file (`pdf3d::find`, on a thread of its
+    /// own), `None` until they are known; left `None` after a page edit
+    /// restructured the document, as they are the file's pages'.
+    pub artworks: Option<Arc<Vec<crate::pdf3d::Artwork>>>,
+    /// They were asked for.
+    pub artworks_asked: bool,
 }
 
 /// A page size to lay a document out with before its first page is known
@@ -141,6 +147,8 @@ impl DocState {
             objects_asked: HashSet::new(),
             edits: 0,
             modified: false,
+            artworks: None,
+            artworks_asked: false,
         }
     }
 
@@ -283,6 +291,9 @@ impl DocState {
         self.links_asked.clear();
         self.objects.clear();
         self.objects_asked.clear();
+        // The 3D artworks were found on the file's pages, which have moved.
+        self.artworks = None;
+        self.artworks_asked = true;
         self.ask_sizes(engine, 0);
     }
 
