@@ -163,8 +163,8 @@ fn update_section(ui: &mut Ui, updates: &mut Updates) {
         tr!("Check for updates at start-up (once a day)", "Проверять обновления при запуске (раз в сутки)"),
     )
     .on_hover_text(tr!(
-        "Asks api.github.com for the latest release; nothing else is sent, and nothing is downloaded",
-        "Запрашивает у api.github.com последний выпуск; больше ничего не отправляется и не скачивается"
+        "Asks api.github.com for the latest release; nothing else is sent, and nothing is downloaded until an update is installed",
+        "Запрашивает у api.github.com последний выпуск; больше ничего не отправляется, и ничего не скачивается, пока не выбрана установка обновления"
     ));
     if updates.enabled && !before {
         updates.start_if_due(ui.ctx());
@@ -186,9 +186,9 @@ fn update_section(ui: &mut Ui, updates: &mut Updates) {
         Status::UpToDate => {
             ui.weak(tr!("This is the latest version", "Установлена последняя версия"));
         }
-        Status::Newer(tag) => {
-            let version = version_of(tag);
-            let url = release_url(tag);
+        Status::Newer(release) => {
+            let version = version_of(&release.tag).to_owned();
+            let url = release_url(&release.tag);
             if ui
                 .link(tr!(format!("Version {version} is available"), format!("Доступна версия {version}")))
                 .on_hover_text(url.as_str())
@@ -197,6 +197,7 @@ fn update_section(ui: &mut Ui, updates: &mut Updates) {
             {
                 log::warn!("could not open {url}");
             }
+            super::update_actions(ui, updates, &version);
         }
         Status::Failed(e) => {
             ui.weak(tr!("Could not check for updates", "Не удалось проверить обновления")).on_hover_text(e);

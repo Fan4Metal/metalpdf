@@ -91,6 +91,7 @@ One copy of MetalPDF runs per user session: a second launch (a double click in E
 |---|---|
 | `--new-instance file.pdf` | Starts a copy of its own instead of handing the files over |
 | `--register`, `--unregister` | Offer MetalPDF for `.pdf` files in Windows' "Open with", and withdraw it (the installer runs them) |
+| `--updates on`, `--updates off` | Turn the update check at start-up on or off (the installer runs it) |
 | `--bench file.pdf` | Prints the engine's timings for a file |
 | `--export file.pdf out.docx` | Saves the document as a Word document (`out.pptx`: a PowerPoint presentation) without a window |
 | `--export-paragraphs file.pdf out.docx` | Saves as ordinary Word paragraphs, columns and tables without a window |
@@ -295,7 +296,9 @@ The first run of a machine is slower, as the DLL comes from disk.
 
 ## Update check and privacy
 
-MetalPDF makes no network connection of its own, with one exception: the update check, **off by default**. When enabled in the About window (`F1`), the program asks `api.github.com` once a day at start-up, and on "Check now", for the latest release of this repository; the request carries the program's name and version as its user agent, nothing else, and nothing is downloaded. A newer version is shown as a button in the tab bar that opens the release page in the browser. The documents opened, the recent files and the settings never leave the computer.
+MetalPDF makes no network connection of its own, with one exception: the update check. The installer offers it as a task, selected for a first installation; the portable copy has it **off by default**. It is turned on or off in the About window (`F1`) at any time. When enabled, the program asks `api.github.com` once a day at start-up, and on "Check now", for the latest release of this repository; the request carries the program's name and version as its user agent, nothing else, and nothing is downloaded at this stage.
+
+A newer version is shown as a button in the tab bar. Its menu opens the release page in the browser and, in an installed copy, installs the update: the installer is downloaded from the release into the temporary folder, its size and SHA-256 are checked against the release, then MetalPDF closes (asking first about unsaved edits and a print job), the installer runs with its progress window only, keeping the choices of the previous installation, and MetalPDF starts again with the same tabs. A portable copy offers the release page only. The documents opened, the recent files and the settings never leave the computer.
 
 ## Building
 

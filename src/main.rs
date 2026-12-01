@@ -134,6 +134,7 @@ fn main() -> eframe::Result {
                 say!("{APP_NAME} {VERSION}");
                 say!("metalpdf [FILE.pdf ...]");
                 say!("  --register | --unregister   offer MetalPDF for .pdf files in Windows (per user) / withdraw it");
+                say!("  --updates on|off            check for updates at start-up (once a day) or not");
                 say!("  --new-instance              a window of its own instead of a tab in the running one");
                 say!("  --bench FILE.pdf            the engine's timings for one file, no window");
                 say!("  --export FILE.pdf OUT.docx|OUT.pptx   save as a Word document or a PowerPoint presentation, no window");
@@ -190,6 +191,23 @@ fn main() -> eframe::Result {
                     win::error_box(APP_NAME, &e);
                     std::process::exit(1);
                 }
+                return Ok(());
+            }
+            Some("--updates") => {
+                // The installer's task: the update check at start-up on or
+                // off, as About's checkbox sets it (tools/setup.iss).
+                let on = match args.next().as_ref().and_then(|a| a.to_str()) {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => {
+                        win::attach_parent_console();
+                        esay!("--updates needs on or off");
+                        std::process::exit(2);
+                    }
+                };
+                let mut stored = settings::Settings::load();
+                stored.check_updates = on;
+                stored.save();
                 return Ok(());
             }
             Some("--new-instance") => new_instance = true,

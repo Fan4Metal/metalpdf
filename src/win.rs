@@ -1,7 +1,7 @@
 //! Win32 helpers shared by the apps of this family: a message box that
 //! needs no window, the parent console for the command line modes, the
 //! shell's "open", Windows' double-click time, and an HTTPS GET through
-//! WinHTTP for the update check.
+//! WinHTTP and SHA-256 through CNG for the update check and its download.
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -124,11 +124,9 @@ pub fn cursor_pos(hwnd: isize) -> Option<[f32; 2]> {
     ok.then_some([point.x as f32, point.y as f32])
 }
 
-/// HTTPS GET of `path` on `host` through WinHTTP, which brings the system's
-/// TLS and proxy settings (no HTTP crate); `headers` are extra request
-/// lines joined with `\r\n`. Returns the status code and the body, refused
-/// past `limit` bytes. Blocks for up to `timeout_ms` per step, so call it
-/// off the UI thread.
+/// HTTPS GET of `path` on `host` (see [`https_stream`]), the body kept in
+/// memory and refused past `limit` bytes. Returns the status code and the
+/// body, which is empty unless the status is 200.
 pub fn https_get(
     host: &str,
     path: &str,
@@ -137,6 +135,32 @@ pub fn https_get(
     timeout_ms: i32,
     limit: usize,
 ) -> Result<(u32, Vec<u8>), String> {
+    let mut body = Vec::new();
+    let status = https_stream(host, path, agent, headers, timeout_ms, |chunk| {
+        body.extend_from_slice(chunk);
+        if body.len() > limit {
+            return Err(format!("the answer is larger than {limit} bytes"));
+        }
+        Ok(())
+    })?;
+    Ok((status, body))
+}
+
+/// HTTPS GET of `path` on `host` through WinHTTP, which brings the system's
+/// TLS and proxy settings (no HTTP crate) and follows redirects (a release
+/// file on github.com is served from another host); `headers` are extra
+/// request lines joined with `\r\n`. Returns the status code; the body is
+/// handed to `body` piece by piece only when it is 200, and an error from
+/// `body` (a download cancelled) stops the transfer. Blocks for up to
+/// `timeout_ms` per step, so call it off the UI thread.
+pub fn https_stream(
+    host: &str,
+    path: &str,
+    agent: &str,
+    headers: &str,
+    timeout_ms: i32,
+    mut body: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<u32, String> {
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Networking::WinHttp::*;
@@ -198,20 +222,65 @@ pub fn https_get(
             &mut len,
             null_mut(),
         ))?;
-        let mut body = Vec::new();
-        let mut buf = [0u8; 16 * 1024];
+        if status != 200 {
+            return Ok(status);
+        }
+        let mut buf = vec![0u8; 64 * 1024];
         loop {
             let mut read = 0u32;
             check(WinHttpReadData(request.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut read))?;
             if read == 0 {
                 break;
             }
-            body.extend_from_slice(&buf[..read as usize]);
-            if body.len() > limit {
-                return Err(format!("the answer is larger than {limit} bytes"));
+            body(&buf[..read as usize])?;
+        }
+        Ok(status)
+    }
+}
+
+/// SHA-256 through the system's CNG (bcrypt.dll), fed piece by piece: the
+/// update's installer is checked against the digest GitHub gives for it.
+pub struct Sha256(windows_sys::Win32::Security::Cryptography::BCRYPT_HASH_HANDLE);
+
+impl Sha256 {
+    pub fn new() -> Result<Self, String> {
+        use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptCreateHash};
+        let mut handle = std::ptr::null_mut();
+        // The hash object is allocated by CNG (no buffer given); the
+        // pseudo-handle of the algorithm needs no BCryptOpenAlgorithmProvider.
+        let status = unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut handle, std::ptr::null_mut(), 0, std::ptr::null(), 0, 0) };
+        if status < 0 || handle.is_null() {
+            return Err(format!("BCryptCreateHash failed: {status:#x}"));
+        }
+        Ok(Self(handle))
+    }
+
+    pub fn update(&mut self, data: &[u8]) -> Result<(), String> {
+        use windows_sys::Win32::Security::Cryptography::BCryptHashData;
+        // In pieces that fit a u32, however large `data` is.
+        for piece in data.chunks(u32::MAX as usize) {
+            let status = unsafe { BCryptHashData(self.0, piece.as_ptr(), piece.len() as u32, 0) };
+            if status < 0 {
+                return Err(format!("BCryptHashData failed: {status:#x}"));
             }
         }
-        Ok((status, body))
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<[u8; 32], String> {
+        use windows_sys::Win32::Security::Cryptography::BCryptFinishHash;
+        let mut digest = [0u8; 32];
+        let status = unsafe { BCryptFinishHash(self.0, digest.as_mut_ptr(), 32, 0) };
+        if status < 0 {
+            return Err(format!("BCryptFinishHash failed: {status:#x}"));
+        }
+        Ok(digest)
+    }
+}
+
+impl Drop for Sha256 {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Security::Cryptography::BCryptDestroyHash(self.0) };
     }
 }
 
@@ -240,5 +309,17 @@ mod tests {
         // The system drive is local.
         let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
         assert!(!is_remote(Path::new(&format!(r"{system}\Windows"))));
+    }
+
+    #[test]
+    fn sha256_of_known_texts() {
+        let hex = |d: [u8; 32]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let empty = Sha256::new().unwrap().finish().unwrap();
+        assert_eq!(hex(empty), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        // Fed in pieces, as a download is.
+        let mut hash = Sha256::new().unwrap();
+        hash.update(b"a").unwrap();
+        hash.update(b"bc").unwrap();
+        assert_eq!(hex(hash.finish().unwrap()), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 }

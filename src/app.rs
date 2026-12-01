@@ -420,6 +420,9 @@ pub struct App {
     exporting: Option<(DocId, Format, usize, usize)>,
     /// The reader chose to quit with unsaved edits: the close goes on.
     quitting: bool,
+    /// The quit under way is for the update's installer, started by
+    /// `on_exit` once the settings are saved.
+    installing_update: bool,
     /// `logic` answered the root's close this pass (it was minimized):
     /// `window_ui` leaves it alone.
     root_close_handled: bool,
@@ -654,6 +657,7 @@ impl App {
             exporting: None,
             sidebar_before_search: None,
             quitting: false,
+            installing_update: false,
             root_close_handled: false,
             close_after_save: None,
             modal_window: None,
@@ -1111,6 +1115,11 @@ impl App {
             Confirm::CloseTab { .. } | Confirm::CloseTabs { .. } => None,
         };
         let danger = crate::style::Palette::of(ctx).error;
+        // The quit is for the update's installer: the version it installs.
+        let update = match confirm {
+            Confirm::Quit if self.installing_update => self.updates.newer().map(|t| crate::update::version_of(t).to_owned()),
+            _ => None,
+        };
         let mut choice = None;
         // As qview's confirmations: a heading, what is at stake, large
         // buttons, the first the one Enter presses.
@@ -1122,6 +1131,13 @@ impl App {
                 ui.heading(tr!("Unsaved Changes", "Несохранённые изменения"));
             }
             ui.add_space(6.0);
+            if let Some(version) = &update {
+                ui.label(tr!(
+                    format!("MetalPDF closes to install version {version}, then starts again."),
+                    format!("MetalPDF закроется, чтобы установить версию {version}, и запустится снова.")
+                ));
+                ui.add_space(4.0);
+            }
             match confirm {
                 Confirm::CloseTab { .. } => {
                     ui.label(tr!(format!("“{name}” has changes that are not saved. Save them before closing?"), format!("В «{name}» есть несохранённые изменения. Сохранить их перед закрытием?")));
@@ -1169,7 +1185,9 @@ impl App {
                 } else {
                     let label = match confirm {
                         Confirm::CloseTabs { .. } => tr!("Close without saving", "Закрыть без сохранения"),
+                        _ if unsaved.is_empty() && update.is_some() => tr!("Stop printing and install", "Прервать печать и установить"),
                         _ if unsaved.is_empty() => tr!("Stop printing and quit", "Прервать печать и выйти"),
+                        _ if update.is_some() => tr!("Install without saving", "Установить без сохранения"),
                         _ => tr!("Quit without saving", "Выйти без сохранения"),
                     };
                     let quit = egui::Button::new(text(label).color(egui::Color32::WHITE)).fill(danger).min_size(egui::vec2(160.0, 34.0));
@@ -1192,6 +1210,10 @@ impl App {
         }
         let Some(choice) = choice else { return };
         self.confirm = None;
+        if matches!(confirm, Confirm::Quit) && choice != 1 {
+            // The update waits, downloaded, for "Install now".
+            self.installing_update = false;
+        }
         match (confirm, choice) {
             (Confirm::CloseTab { window, tab }, 0) => {
                 // Closed once saved (not when the dialog is cancelled; and
@@ -2302,10 +2324,9 @@ impl App {
         let mut dark_style = self.settings.dark_style;
         let mut auto_hide_scrollbars = self.settings.auto_hide_scrollbars;
         let mut about_click = false;
-        let mut update_tag = None;
         let cur = self.current;
         let (wid, is_root) = (self.windows[cur].id, self.windows[cur].is_root());
-        let newer = self.updates.newer().map(str::to_owned);
+        let newer = self.updates.newer().is_some();
         let theme = self.theme;
         Panel::top(Id::unique(("tab-bar", wid)))
             .frame(egui::Frame::new().fill(ui.visuals().extreme_bg_color).inner_margin(Margin::symmetric(8, 5)))
@@ -2394,10 +2415,8 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         about_click = crate::ui::about_button(ui).clicked();
-                        if let Some(tag) = newer.as_deref()
-                            && crate::ui::update_button(ui, tag).clicked()
-                        {
-                            update_tag = Some(tag.to_owned());
+                        if newer {
+                            crate::ui::update_button(ui, &mut self.updates);
                         }
                         let theme_button = crate::ui::theme_button(ui, theme);
                         theme_click = theme_button.clicked();
@@ -2450,9 +2469,6 @@ impl App {
             crate::style::apply_scroll_style(ui.ctx(), auto_hide_scrollbars);
             for window in &self.windows { ui.ctx().request_repaint_of(window.viewport); }
             self.settings_dirty = true;
-        }
-        if let Some(tag) = update_tag {
-            crate::win::shell_open(crate::update::release_url(&tag));
         }
         if theme_click {
             self.theme = crate::ui::next_theme(self.theme);
@@ -2596,6 +2612,20 @@ impl App {
         } else if self.all_tabs().any(|t| t.doc.modified) || self.printing.is_some() {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::CancelClose);
             self.confirm = Some(Confirm::Quit);
+        }
+    }
+
+    /// Quits for the update's installer, which `on_exit` starts once the
+    /// settings and the session are saved: every window goes, after the
+    /// question any quit asks about unsaved edits and a print job.
+    fn install_update(&mut self, ctx: &egui::Context) {
+        self.installing_update = true;
+        if self.all_tabs().any(|t| t.doc.modified) || self.printing.is_some() {
+            self.confirm = Some(Confirm::Quit);
+            self.raise_window(ctx);
+        } else {
+            self.quitting = true;
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
         }
     }
 
@@ -3176,6 +3206,11 @@ impl eframe::App for App {
             crate::view3d::delete_garbage(gl);
         }
         self.updates.poll();
+        // The installer downloaded (or "Install now"): not while another
+        // question is open, it waits for the answer.
+        if self.confirm.is_none() && !self.quitting && self.updates.take_install_request() {
+            self.install_update(&ctx);
+        }
         self.uncloak(&ctx);
         self.poll_engine(&ctx);
         self.find_artworks(&ctx);
@@ -3299,6 +3334,14 @@ impl eframe::App for App {
         self.remember_session();
         self.settings.save();
         crate::textures::delete_dropped();
+        // After the save: the installer starts the program again, which
+        // reads the settings and reopens the session.
+        if self.installing_update
+            && let Err(e) = self.updates.launch_installer()
+        {
+            log::warn!("{e}");
+            crate::win::error_box(crate::APP_NAME, &tr!(format!("The update could not be installed.\n\n{e}"), format!("Не удалось установить обновление.\n\n{e}")));
+        }
     }
 }
 

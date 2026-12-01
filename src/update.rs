@@ -1,10 +1,23 @@
-//! Update check: the latest release from the GitHub Releases API, asked
-//! only when enabled in the About window (at most once a day, at start-up)
-//! or with its "Check now" button. Nothing is downloaded: a newer version
-//! is offered as a toolbar button that opens its release page.
+//! Update check and installation: the latest release from the GitHub
+//! Releases API, asked only when enabled (the installer's task, or About;
+//! at most once a day, at start-up) or with About's "Check now" button. A
+//! newer version is offered as a toolbar button whose menu installs it or
+//! opens its release page. Installing downloads the release's installer
+//! into the temporary folder, checks its size and SHA-256 against the
+//! release's answer, then the program quits (asking about unsaved edits
+//! and a print job as any quit does) and starts it silently; the installer
+//! starts the program again (`/relaunch=1`, tools/setup.iss). Only the
+//! installed copy offers it: a portable one, or a build run from `target\`,
+//! would have the installed copy updated instead of itself.
 
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::Deserialize;
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// Compared with the release tag; not `main::VERSION`, which carries the
@@ -18,6 +31,12 @@ pub const INTERVAL: u64 = 24 * 60 * 60;
 const TIMEOUT_MS: i32 = 10_000;
 /// A release's JSON is a few kilobytes, its notes included.
 const MAX_ANSWER: usize = 1 << 20;
+/// An installer larger than this is not taken (it is about 10 MB).
+const MAX_INSTALLER: u64 = 512 << 20;
+/// The installer's command line: no wizard but its progress, no questions
+/// (a running copy is closed by the Restart Manager), the previous choices
+/// kept, the program started again when done.
+const INSTALLER_ARGS: [&str; 5] = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/relaunch=1"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
@@ -25,9 +44,43 @@ pub enum Status {
     Unknown,
     Checking,
     UpToDate,
-    /// A newer release, by its tag (`v0.5.0`).
-    Newer(String),
+    /// A newer release.
+    Newer(Release),
     /// Why the check failed (technical, in English).
+    Failed(String),
+}
+
+/// The latest release, as far as the update needs it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Release {
+    /// `v0.5.0`.
+    pub tag: String,
+    /// Its installer, when the release has one.
+    pub installer: Option<Installer>,
+}
+
+/// The release's file `MetalPDF_<version>_Setup.exe`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Installer {
+    pub name: String,
+    pub size: u64,
+    /// GitHub's digest of the file; older releases have none.
+    pub sha256: Option<[u8; 32]>,
+}
+
+/// The installer's download.
+enum Download {
+    Idle,
+    Running {
+        /// Bytes received so far.
+        done: Arc<AtomicU64>,
+        total: u64,
+        cancel: Arc<AtomicBool>,
+        rx: Receiver<Result<PathBuf, String>>,
+    },
+    /// Downloaded and checked: the file to start.
+    Ready(PathBuf),
+    /// Why it failed (technical, in English).
     Failed(String),
 }
 
@@ -37,12 +90,17 @@ pub struct Updates {
     /// Unix seconds of the last check that got an answer (a setting).
     pub last_check: u64,
     pub status: Status,
-    rx: Option<Receiver<Result<String, String>>>,
+    rx: Option<Receiver<Result<Release, String>>>,
+    download: Download,
+    /// The installer is ready and should be started: the app quits for it
+    /// when nothing else asks a question (`take_install_request`).
+    install_requested: bool,
 }
 
 impl Updates {
     pub fn new(enabled: bool, last_check: u64) -> Self {
-        Self { enabled, last_check, status: Status::Unknown, rx: None }
+        remove_downloads();
+        Self { enabled, last_check, status: Status::Unknown, rx: None, download: Download::Idle, install_requested: false }
     }
 
     /// Check now on a background thread, unless a check is running.
@@ -53,7 +111,7 @@ impl Updates {
         let (tx, rx) = sync_channel(1);
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new().name("update check".into()).spawn(move || {
-            let _ = tx.send(latest_tag());
+            let _ = tx.send(latest_release());
             ctx.request_repaint();
         });
         match spawned {
@@ -72,34 +130,131 @@ impl Updates {
         }
     }
 
-    /// Take the result of a finished check; call it every frame.
+    /// Take the result of a finished check or download; call it every frame.
     pub fn poll(&mut self) {
-        let Some(result) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
-            return;
-        };
-        self.rx = None;
-        self.status = match result {
-            Ok(tag) => {
-                self.last_check = now();
-                match is_newer(&tag, CURRENT) {
-                    Some(true) => Status::Newer(tag),
-                    Some(false) => Status::UpToDate,
-                    None => Status::Failed(format!("unexpected release tag {tag:?}")),
+        if let Some(result) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.rx = None;
+            self.status = match result {
+                Ok(release) => {
+                    self.last_check = now();
+                    match is_newer(&release.tag, CURRENT) {
+                        Some(true) => Status::Newer(release),
+                        Some(false) => Status::UpToDate,
+                        None => Status::Failed(format!("unexpected release tag {:?}", release.tag)),
+                    }
                 }
-            }
-            Err(e) => {
-                log::info!("update check failed: {e}");
-                Status::Failed(e)
-            }
-        };
+                Err(e) => {
+                    log::info!("update check failed: {e}");
+                    Status::Failed(e)
+                }
+            };
+        }
+        if let Download::Running { rx, .. } = &self.download
+            && let Ok(result) = rx.try_recv()
+        {
+            self.download = match result {
+                Ok(file) => {
+                    self.install_requested = true;
+                    Download::Ready(file)
+                }
+                Err(e) => {
+                    log::warn!("update download failed: {e}");
+                    Download::Failed(e)
+                }
+            };
+        }
     }
 
     /// Tag of a newer release, if one was found.
     pub fn newer(&self) -> Option<&str> {
+        self.release().map(|r| r.tag.as_str())
+    }
+
+    fn release(&self) -> Option<&Release> {
         match &self.status {
-            Status::Newer(tag) => Some(tag),
+            Status::Newer(release) => Some(release),
             _ => None,
         }
+    }
+
+    /// Whether the newer release can be installed from here: it has an
+    /// installer, and this is the installed copy.
+    pub fn can_install(&self) -> bool {
+        self.release().is_some_and(|r| r.installer.is_some()) && installed_copy()
+    }
+
+    /// Downloads the newer release's installer on a background thread;
+    /// once it is there and checked, the install is requested.
+    pub fn start_download(&mut self, ctx: &egui::Context) {
+        if matches!(self.download, Download::Running { .. }) {
+            return;
+        }
+        if let Download::Ready(_) = self.download {
+            self.install_requested = true;
+            return;
+        }
+        let Some((tag, installer)) = self.release().and_then(|r| Some((r.tag.clone(), r.installer.clone()?))) else {
+            return;
+        };
+        let (tx, rx) = sync_channel(1);
+        let done = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let total = installer.size;
+        let (thread_done, thread_cancel, ctx) = (done.clone(), cancel.clone(), ctx.clone());
+        let spawned = std::thread::Builder::new().name("update download".into()).spawn(move || {
+            let result = download(&tag, &installer, &thread_done, &thread_cancel, &ctx);
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        self.download = match spawned {
+            Ok(_) => Download::Running { done, total, cancel, rx },
+            Err(e) => Download::Failed(e.to_string()),
+        };
+    }
+
+    /// Stops a download; its thread drops the partial file.
+    pub fn cancel_download(&mut self) {
+        if let Download::Running { cancel, .. } = &self.download {
+            cancel.store(true, Ordering::Relaxed);
+            self.download = Download::Idle;
+        }
+    }
+
+    /// The share of the installer received, while it downloads.
+    pub fn progress(&self) -> Option<f32> {
+        match &self.download {
+            Download::Running { done, total, .. } => Some((done.load(Ordering::Relaxed) as f64 / (*total).max(1) as f64).min(1.0) as f32),
+            _ => None,
+        }
+    }
+
+    /// Why the last download failed.
+    pub fn download_error(&self) -> Option<&str> {
+        match &self.download {
+            Download::Failed(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Whether the installer is downloaded and waits (its quit was
+    /// cancelled).
+    pub fn ready(&self) -> bool {
+        matches!(self.download, Download::Ready(_))
+    }
+
+    /// The install was requested (the download finished, or "Install now"
+    /// chosen) and is now under way: `true` once.
+    pub fn take_install_request(&mut self) -> bool {
+        std::mem::take(&mut self.install_requested) && self.ready()
+    }
+
+    /// Starts the downloaded installer, which waits for this process to
+    /// end; called as the program quits, its settings saved.
+    pub fn launch_installer(&self) -> Result<(), String> {
+        let Download::Ready(file) = &self.download else {
+            return Err("the installer is not downloaded".into());
+        };
+        std::process::Command::new(file).args(INSTALLER_ARGS).spawn().map(|_| ()).map_err(|e| format!("cannot start {}: {e}", file.display()))
     }
 }
 
@@ -123,9 +278,123 @@ fn due(now: u64, last: u64) -> bool {
     now < last || now - last >= INTERVAL
 }
 
-/// Tag of the latest release: drafts and pre-releases are left out by the
-/// API itself.
-fn latest_tag() -> Result<String, String> {
+/// Whether this exe is the installed copy: Inno Setup's uninstaller lies
+/// beside it (not in the portable zip, nor in `target\`), and the settings
+/// are not portable.
+fn installed_copy() -> bool {
+    static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *INSTALLED.get_or_init(|| {
+        !crate::settings::location().portable
+            && std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("unins000.exe").is_file())).unwrap_or(false)
+    })
+}
+
+/// The folder the installer is downloaded to.
+fn downloads_dir() -> PathBuf {
+    std::env::temp_dir().join("metalpdf-update")
+}
+
+/// The installers of earlier updates, removed at start-up off the UI
+/// thread; one still running (it started this copy) is left for next time.
+fn remove_downloads() {
+    let dir = downloads_dir();
+    if dir.exists() {
+        let _ = std::thread::Builder::new().name("update cleanup".into()).spawn(move || {
+            let _ = std::fs::remove_dir_all(dir);
+        });
+    }
+}
+
+/// The installer's file name in the release with `tag`, as
+/// tools/make_release.py names it.
+fn installer_name(tag: &str) -> String {
+    format!("{}_{}_Setup.exe", crate::APP_NAME, version_of(tag))
+}
+
+/// The host and the path of the release's file `name`, built from
+/// Cargo.toml's repository, not taken from the answer.
+fn download_location(tag: &str, name: &str) -> Option<(&'static str, String)> {
+    let rest = REPOSITORY.strip_prefix("https://")?;
+    let slash = rest.find('/')?;
+    let (host, repo) = rest.split_at(slash);
+    Some((host, format!("{repo}/releases/download/{tag}/{name}")))
+}
+
+/// Downloads `installer` of release `tag` into [`downloads_dir`] and checks
+/// it: its size, its SHA-256 when the release gives one, and that it is a
+/// Windows program. A partial file has a name of its own (a cancelled
+/// download may still be writing one) and is removed on failure.
+fn download(tag: &str, installer: &Installer, done: &AtomicU64, cancel: &AtomicBool, ctx: &egui::Context) -> Result<PathBuf, String> {
+    if installer.size > MAX_INSTALLER {
+        return Err(format!("the installer is too large ({} bytes)", installer.size));
+    }
+    let (host, path) = download_location(tag, &installer.name).ok_or("the repository is not on GitHub")?;
+    let dir = downloads_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    static PART: AtomicU64 = AtomicU64::new(0);
+    let part = dir.join(format!("{}.{}.part", installer.name, PART.fetch_add(1, Ordering::Relaxed)));
+    let result = (|| {
+        let file = std::fs::File::create(&part).map_err(|e| format!("cannot create {}: {e}", part.display()))?;
+        let mut out = std::io::BufWriter::new(file);
+        let mut hash = crate::win::Sha256::new()?;
+        let mut received = 0u64;
+        let mut head = Vec::with_capacity(2);
+        // A repaint for each per cent, not for each piece.
+        let mut shown = 0u64;
+        let agent = format!("{}/{}", crate::APP_NAME, crate::VERSION);
+        let status = crate::win::https_stream(host, &path, &agent, "", TIMEOUT_MS, |chunk| {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
+            received += chunk.len() as u64;
+            if received > installer.size {
+                return Err("the installer is larger than the release says".into());
+            }
+            let need = 2usize.saturating_sub(head.len());
+            head.extend_from_slice(&chunk[..need.min(chunk.len())]);
+            out.write_all(chunk).map_err(|e| format!("cannot write {}: {e}", part.display()))?;
+            hash.update(chunk)?;
+            done.store(received, Ordering::Relaxed);
+            let percent = received * 100 / installer.size.max(1);
+            if percent != shown {
+                shown = percent;
+                ctx.request_repaint();
+            }
+            Ok(())
+        })?;
+        if status != 200 {
+            return Err(format!("GitHub answered with HTTP {status}"));
+        }
+        out.flush().map_err(|e| format!("cannot write {}: {e}", part.display()))?;
+        drop(out);
+        if received != installer.size {
+            return Err(format!("the download ended at {received} of {} bytes", installer.size));
+        }
+        if head != b"MZ" {
+            return Err("the download is not a Windows program".into());
+        }
+        if let Some(expected) = installer.sha256
+            && hash.finish()? != expected
+        {
+            return Err("the installer's SHA-256 does not match the release".into());
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let file = dir.join(&installer.name);
+        let _ = std::fs::remove_file(&file);
+        std::fs::rename(&part, &file).map_err(|e| format!("cannot rename {}: {e}", part.display()))?;
+        Ok(file)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result
+}
+
+/// The latest release: drafts and pre-releases are left out by the API
+/// itself.
+fn latest_release() -> Result<Release, String> {
     let repo = REPOSITORY
         .strip_prefix("https://github.com/")
         .ok_or("the repository is not on GitHub")?;
@@ -143,19 +412,51 @@ fn latest_tag() -> Result<String, String> {
         403 | 429 => return Err("GitHub refused the request (rate limit), try later".into()),
         s => return Err(format!("GitHub answered with HTTP {s}")),
     }
-    let text = String::from_utf8_lossy(&body);
-    tag_name(&text).map(String::from).ok_or_else(|| "no tag_name in the answer".into())
+    parse_release(&body)
 }
 
-/// The `tag_name` string of a release's JSON. The key occurs once, at the
-/// top level (assets and the author have `name`, not `tag_name`); a tag
-/// with escapes is not a version anyway. No serde_json for one key.
-fn tag_name(json: &str) -> Option<&str> {
-    const KEY: &str = "\"tag_name\"";
-    let rest = &json[json.find(KEY)? + KEY.len()..];
-    let rest = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
-    let tag = &rest[..rest.find('"')?];
-    (!tag.contains('\\')).then_some(tag)
+/// The parts of a release's JSON the update needs.
+#[derive(Deserialize)]
+struct ReleaseJson {
+    tag_name: String,
+    #[serde(default)]
+    assets: Vec<AssetJson>,
+}
+
+#[derive(Deserialize)]
+struct AssetJson {
+    name: String,
+    #[serde(default)]
+    size: u64,
+    /// `sha256:<64 hex digits>`, or null.
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+/// The release in a `/releases/latest` answer, with its installer when it
+/// has one.
+fn parse_release(json: &[u8]) -> Result<Release, String> {
+    let release: ReleaseJson = serde_json::from_slice(json).map_err(|e| format!("unexpected answer from GitHub: {e}"))?;
+    let name = installer_name(&release.tag_name);
+    let installer = release
+        .assets
+        .into_iter()
+        .find(|a| a.name == name && a.size > 0)
+        .map(|a| Installer { sha256: a.digest.as_deref().and_then(parse_digest), name: a.name, size: a.size });
+    Ok(Release { tag: release.tag_name, installer })
+}
+
+/// `sha256:` and 64 hex digits as bytes; another algorithm is not checked.
+fn parse_digest(digest: &str) -> Option<[u8; 32]> {
+    let hex = digest.strip_prefix("sha256:")?.as_bytes();
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (byte, pair) in out.iter_mut().zip(hex.chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(out)
 }
 
 /// `v1.2.3` or `1.2.3` as numbers; anything else, a suffix such as
@@ -180,7 +481,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_the_tag() {
+    fn reads_the_release() {
         // Shortened answer of /releases/latest, nested objects included.
         let json = r#"{
   "url": "https://api.github.com/repos/Fan4Metal/metalpdf/releases/1",
@@ -188,13 +489,42 @@ mod tests {
   "author": { "login": "Fan4Metal", "html_url": "https://github.com/Fan4Metal" },
   "tag_name" : "v0.4.0",
   "name": "MetalPDF 0.4.0",
-  "assets": [ { "name": "MetalPDF_0.4.0_Setup.exe" } ]
+  "assets": [
+    { "name": "MetalPDF_0.4.0_portable.zip", "size": 9000000, "digest": null },
+    { "name": "MetalPDF_0.4.0_Setup.exe", "size": 8123456,
+      "digest": "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }
+  ]
 }"#;
-        assert_eq!(tag_name(json), Some("v0.4.0"));
-        assert_eq!(tag_name(r#"{"tag_name":"v1.0.0"}"#), Some("v1.0.0"));
-        assert_eq!(tag_name(r#"{"name":"v1.0.0"}"#), None);
-        assert_eq!(tag_name(r#"{"tag_name": 5}"#), None);
-        assert_eq!(tag_name(r#"{"tag_name": "a\"b"}"#), None);
+        let release = parse_release(json.as_bytes()).unwrap();
+        assert_eq!(release.tag, "v0.4.0");
+        let installer = release.installer.unwrap();
+        assert_eq!(installer.name, "MetalPDF_0.4.0_Setup.exe");
+        assert_eq!(installer.size, 8_123_456);
+        assert_eq!(installer.sha256.unwrap()[..4], [0xba, 0x78, 0x16, 0xbf]);
+        // No installer, no digest, no assets at all.
+        let release = parse_release(br#"{"tag_name":"v1.0.0","assets":[{"name":"MetalPDF_1.0.0_Setup.exe","size":5}]}"#).unwrap();
+        assert_eq!(release.installer.unwrap().sha256, None);
+        assert_eq!(parse_release(br#"{"tag_name":"v1.0.0"}"#).unwrap().installer, None);
+        assert_eq!(parse_release(br#"{"tag_name":"v1.0.0","assets":[{"name":"other.exe","size":5}]}"#).unwrap().installer, None);
+        assert!(parse_release(br#"{"name":"v1.0.0"}"#).is_err());
+        assert!(parse_release(br#"{"tag_name": 5}"#).is_err());
+    }
+
+    #[test]
+    fn reads_digests() {
+        let d = parse_digest("sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855").unwrap();
+        assert_eq!((d[0], d[31]), (0xe3, 0x55));
+        assert_eq!(parse_digest("sha512:e3b0"), None);
+        assert_eq!(parse_digest("sha256:e3b0"), None);
+        assert_eq!(parse_digest("sha256:zz b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b8"), None);
+    }
+
+    #[test]
+    fn builds_the_download_location() {
+        assert_eq!(installer_name("v0.4.0"), "MetalPDF_0.4.0_Setup.exe");
+        let (host, path) = download_location("v0.4.0", "MetalPDF_0.4.0_Setup.exe").unwrap();
+        assert_eq!(host, "github.com");
+        assert_eq!(path, "/Fan4Metal/metalpdf/releases/download/v0.4.0/MetalPDF_0.4.0_Setup.exe");
     }
 
     #[test]
@@ -217,8 +547,23 @@ mod tests {
     #[test]
     #[ignore = "needs the network"]
     fn asks_github() {
-        let tag = latest_tag().unwrap();
-        assert!(parse_version(&tag).is_some(), "{tag}");
+        let release = latest_release().unwrap();
+        assert!(parse_version(&release.tag).is_some(), "{}", release.tag);
+        assert!(release.installer.is_some(), "no installer in {}", release.tag);
+    }
+
+    /// Downloads the latest release's installer for real and checks it:
+    /// `cargo test update -- --ignored`.
+    #[test]
+    #[ignore = "needs the network"]
+    fn downloads_the_installer() {
+        let release = latest_release().unwrap();
+        let installer = release.installer.unwrap();
+        let (done, cancel) = (AtomicU64::new(0), AtomicBool::new(false));
+        let file = download(&release.tag, &installer, &done, &cancel, &egui::Context::default()).unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().len(), installer.size);
+        assert_eq!(done.load(Ordering::Relaxed), installer.size);
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]
