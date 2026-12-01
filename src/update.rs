@@ -9,6 +9,10 @@
 //! starts the program again (`/relaunch=1`, tools/setup.iss). Only the
 //! installed copy offers it: a portable one, or a build run from `target\`,
 //! would have the installed copy updated instead of itself.
+//!
+//! The same module in every app of the family (the egui-windows-app
+//! guide); what differs is `FILE_STEM`, `portable` and the comparison of
+//! versions.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -17,7 +21,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
+/// The release files' name before `_<version>_Setup.exe`, as
+/// tools/make_release.py writes it; also the User-Agent's name.
+const FILE_STEM: &str = "MetalPDF";
+
+/// Whether the settings are kept next to the exe (a portable copy).
+fn portable() -> bool {
+    crate::settings::location().portable
+}
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// Compared with the release tag; not `main::VERSION`, which carries the
@@ -284,7 +295,7 @@ fn due(now: u64, last: u64) -> bool {
 fn installed_copy() -> bool {
     static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *INSTALLED.get_or_init(|| {
-        !crate::settings::location().portable
+        !portable()
             && std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join("unins000.exe").is_file())).unwrap_or(false)
     })
 }
@@ -308,7 +319,7 @@ fn remove_downloads() {
 /// The installer's file name in the release with `tag`, as
 /// tools/make_release.py names it.
 fn installer_name(tag: &str) -> String {
-    format!("{}_{}_Setup.exe", crate::APP_NAME, version_of(tag))
+    format!("{FILE_STEM}_{}_Setup.exe", version_of(tag))
 }
 
 /// The host and the path of the release's file `name`, built from
@@ -341,7 +352,7 @@ fn download(tag: &str, installer: &Installer, done: &AtomicU64, cancel: &AtomicB
         let mut head = Vec::with_capacity(2);
         // A repaint for each per cent, not for each piece.
         let mut shown = 0u64;
-        let agent = format!("{}/{}", crate::APP_NAME, crate::VERSION);
+        let agent = format!("{FILE_STEM}/{}", crate::VERSION);
         let status = crate::win::https_stream(host, &path, &agent, "", TIMEOUT_MS, |chunk| {
             if cancel.load(Ordering::Relaxed) {
                 return Err("cancelled".into());
@@ -401,7 +412,7 @@ fn latest_release() -> Result<Release, String> {
     let (status, body) = crate::win::https_get(
         API_HOST,
         &format!("/repos/{repo}/releases/latest"),
-        &format!("{}/{}", crate::APP_NAME, crate::VERSION),
+        &format!("{FILE_STEM}/{}", crate::VERSION),
         "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28",
         TIMEOUT_MS,
         MAX_ANSWER,
@@ -415,41 +426,233 @@ fn latest_release() -> Result<Release, String> {
     parse_release(&body)
 }
 
-/// The parts of a release's JSON the update needs.
-#[derive(Deserialize)]
-struct ReleaseJson {
-    tag_name: String,
-    #[serde(default)]
-    assets: Vec<AssetJson>,
-}
-
-#[derive(Deserialize)]
-struct AssetJson {
-    name: String,
-    #[serde(default)]
-    size: u64,
-    /// `sha256:<64 hex digits>`, or null.
-    #[serde(default)]
-    digest: Option<String>,
-}
-
-/// The release in a `/releases/latest` answer, with its installer when it
-/// has one.
+/// The release in a `/releases/latest` answer: its `tag_name`, and the
+/// asset named as its installer with its `size` and `digest`
+/// (`sha256:<64 hex digits>`, or null).
 fn parse_release(json: &[u8]) -> Result<Release, String> {
-    let release: ReleaseJson = serde_json::from_slice(json).map_err(|e| format!("unexpected answer from GitHub: {e}"))?;
-    let name = installer_name(&release.tag_name);
-    let installer = release
-        .assets
-        .into_iter()
-        .find(|a| a.name == name && a.size > 0)
-        .map(|a| Installer { sha256: a.digest.as_deref().and_then(parse_digest), name: a.name, size: a.size });
-    Ok(Release { tag: release.tag_name, installer })
+    let root = parse_json(&String::from_utf8_lossy(json)).ok_or("the answer from GitHub is not JSON")?;
+    let tag = root.get("tag_name").and_then(Json::as_str).ok_or("no tag_name in the answer")?;
+    let name = installer_name(tag);
+    let installer = root
+        .get("assets")
+        .and_then(Json::as_array)
+        .and_then(|assets| assets.iter().find(|a| a.get("name").and_then(Json::as_str) == Some(name.as_str())))
+        .and_then(|asset| {
+            let size = asset.get("size").and_then(Json::as_u64).filter(|&s| s > 0)?;
+            let sha256 = asset.get("digest").and_then(Json::as_str).and_then(parse_digest);
+            Some(Installer { name: name.clone(), size, sha256 })
+        });
+    Ok(Release { tag: tag.to_owned(), installer })
+}
+
+/// A JSON value; numbers are kept as their text.
+#[derive(Debug, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Number(String),
+    Str(String),
+    Array(Vec<Json>),
+    Object(Vec<(String, Json)>),
+}
+
+impl Json {
+    fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Object(members) => members.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn as_u64(&self) -> Option<u64> {
+        match self {
+            Json::Number(n) => n.parse().ok(),
+            _ => None,
+        }
+    }
+
+    fn as_array(&self) -> Option<&[Json]> {
+        match self {
+            Json::Array(items) => Some(items),
+            _ => None,
+        }
+    }
+}
+
+/// A JSON text as a [`Json`] value, `None` if it is not one. Written out
+/// rather than taken from serde_json: the apps of the family read one
+/// answer of the GitHub API with it, and not all of them have serde.
+fn parse_json(text: &str) -> Option<Json> {
+    let mut parser = JsonParser { s: text.as_bytes(), i: 0 };
+    let value = parser.value(0)?;
+    parser.space();
+    (parser.i == parser.s.len()).then_some(value)
+}
+
+struct JsonParser<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl JsonParser<'_> {
+    /// Nesting deeper than this is refused (GitHub's answer has 3 levels).
+    const MAX_DEPTH: usize = 64;
+
+    fn space(&mut self) {
+        while matches!(self.s.get(self.i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.i += 1;
+        }
+    }
+
+    /// Skips spaces and takes `c` if it comes next.
+    fn eat(&mut self, c: u8) -> bool {
+        self.space();
+        let found = self.s.get(self.i) == Some(&c);
+        if found {
+            self.i += 1;
+        }
+        found
+    }
+
+    fn value(&mut self, depth: usize) -> Option<Json> {
+        if depth > Self::MAX_DEPTH {
+            return None;
+        }
+        self.space();
+        match *self.s.get(self.i)? {
+            b'{' => {
+                self.i += 1;
+                let mut members = Vec::new();
+                if self.eat(b'}') {
+                    return Some(Json::Object(members));
+                }
+                loop {
+                    self.space();
+                    let key = self.string()?;
+                    if !self.eat(b':') {
+                        return None;
+                    }
+                    members.push((key, self.value(depth + 1)?));
+                    if self.eat(b'}') {
+                        return Some(Json::Object(members));
+                    }
+                    if !self.eat(b',') {
+                        return None;
+                    }
+                }
+            }
+            b'[' => {
+                self.i += 1;
+                let mut items = Vec::new();
+                if self.eat(b']') {
+                    return Some(Json::Array(items));
+                }
+                loop {
+                    items.push(self.value(depth + 1)?);
+                    if self.eat(b']') {
+                        return Some(Json::Array(items));
+                    }
+                    if !self.eat(b',') {
+                        return None;
+                    }
+                }
+            }
+            b'"' => self.string().map(Json::Str),
+            b't' => self.word("true", Json::Bool(true)),
+            b'f' => self.word("false", Json::Bool(false)),
+            b'n' => self.word("null", Json::Null),
+            b'-' | b'0'..=b'9' => {
+                let start = self.i;
+                while matches!(self.s.get(self.i), Some(b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')) {
+                    self.i += 1;
+                }
+                Some(Json::Number(String::from_utf8_lossy(&self.s[start..self.i]).into_owned()))
+            }
+            _ => None,
+        }
+    }
+
+    fn word(&mut self, word: &str, value: Json) -> Option<Json> {
+        self.s[self.i..].starts_with(word.as_bytes()).then(|| {
+            self.i += word.len();
+            value
+        })
+    }
+
+    /// A string at the current place, its escapes decoded (a lone
+    /// surrogate becomes U+FFFD).
+    fn string(&mut self) -> Option<String> {
+        if self.s.get(self.i) != Some(&b'"') {
+            return None;
+        }
+        self.i += 1;
+        let mut out = Vec::new();
+        loop {
+            let c = *self.s.get(self.i)?;
+            self.i += 1;
+            match c {
+                b'"' => return String::from_utf8(out).ok(),
+                b'\\' => {
+                    let escape = *self.s.get(self.i)?;
+                    self.i += 1;
+                    let ch = match escape {
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'/' => '/',
+                        b'b' => '\u{8}',
+                        b'f' => '\u{c}',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
+                        b'u' => self.unicode_escape()?,
+                        _ => return None,
+                    };
+                    out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+                }
+                c if c < 0x20 => return None,
+                c => out.push(c),
+            }
+        }
+    }
+
+    /// The character of `\uXXXX` (the `\u` taken), joining a surrogate pair.
+    fn unicode_escape(&mut self) -> Option<char> {
+        let high = self.hex4()?;
+        if !(0xD800..0xDC00).contains(&high) {
+            return Some(char::from_u32(high).unwrap_or('\u{FFFD}'));
+        }
+        if self.s.get(self.i..self.i + 2) != Some(b"\\u") {
+            return Some('\u{FFFD}');
+        }
+        self.i += 2;
+        let low = self.hex4()?;
+        if !(0xDC00..0xE000).contains(&low) {
+            return Some('\u{FFFD}');
+        }
+        char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))
+    }
+
+    fn hex4(&mut self) -> Option<u32> {
+        let digits = self.s.get(self.i..self.i + 4)?;
+        if !digits.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        self.i += 4;
+        u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+    }
 }
 
 /// `sha256:` and 64 hex digits as bytes; another algorithm is not checked.
 fn parse_digest(digest: &str) -> Option<[u8; 32]> {
     let hex = digest.strip_prefix("sha256:")?.as_bytes();
-    if hex.len() != 64 {
+    if hex.len() != 64 || !hex.iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
     let mut out = [0u8; 32];
@@ -508,6 +711,26 @@ mod tests {
         assert_eq!(parse_release(br#"{"tag_name":"v1.0.0","assets":[{"name":"other.exe","size":5}]}"#).unwrap().installer, None);
         assert!(parse_release(br#"{"name":"v1.0.0"}"#).is_err());
         assert!(parse_release(br#"{"tag_name": 5}"#).is_err());
+    }
+
+    #[test]
+    fn parses_json() {
+        let value = parse_json(r#" { "a" : [1, -2.5e3, true, false, null, {}], "b": "x\"\\\/\né😀", "c": {"d": []} } "#).unwrap();
+        let a = value.get("a").and_then(Json::as_array).unwrap();
+        assert_eq!(a[0].as_u64(), Some(1));
+        assert_eq!(a[1], Json::Number("-2.5e3".into()));
+        assert_eq!(&a[2..5], &[Json::Bool(true), Json::Bool(false), Json::Null]);
+        assert_eq!(a[5], Json::Object(Vec::new()));
+        assert_eq!(value.get("b").and_then(Json::as_str), Some("x\"\\/\né😀"));
+        assert_eq!(value.get("c").and_then(|c| c.get("d")), Some(&Json::Array(Vec::new())));
+        // A lone surrogate, Russian text as it is.
+        assert_eq!(parse_json(r#""\ud83d!""#), Some(Json::Str("\u{FFFD}!".into())));
+        assert_eq!(parse_json(r#""Выпуск""#), Some(Json::Str("Выпуск".into())));
+        // Not JSON.
+        for bad in ["", "{", r#"{"a" 1}"#, r#"{"a":1,}"#, "[1 2]", r#""a"#, r#""\x""#, r#""\u12""#, "tru", "{} x", "\"a\nb\""] {
+            assert_eq!(parse_json(bad), None, "{bad:?}");
+        }
+        assert_eq!(parse_json(&"[".repeat(100)), None);
     }
 
     #[test]
