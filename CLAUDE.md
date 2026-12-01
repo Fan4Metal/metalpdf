@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. It holds what most tasks need; the module-by-module notes (what each part does, why, measurements, what was tried and dropped) are in `docs/`, listed under Architecture. Read the file for the area being changed before changing it, and update it with the code.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. It holds what most tasks need; the module-by-module notes (what each part does, why, measurements, what was tried and dropped) are in `docs/dev/`, listed under Architecture. Read the file for the area being changed before changing it, and update it with the code.
 
 ## Project
 
@@ -26,9 +26,9 @@ python tools/make_release.py --no-tests --install   # the same, then installs it
 $env:METALPDF_TRACE=1; .\target\release\metalpdf.exe file.pdf   # start-up and render timings on stderr
 ```
 
-The ignored tests and command-line modes of one area (printing, editing, export, 3D and PRC, the icon) are listed in its file in `docs/`.
+The ignored tests and command-line modes of one area (printing, editing, export, 3D and PRC, the icon) are listed in its file in `docs/dev/`.
 
-The repository is a workspace: the app at the root and `thumbs/` (`metalpdf_thumbs.dll`, the Explorer thumbnail provider), both default members, so `cargo build`, `cargo test` and `cargo clippy --all-targets` cover both; how the installer replaces the DLLs Explorer keeps loaded is in `docs/architecture.md`.
+The repository is a workspace: the app at the root and `thumbs/` (`metalpdf_thumbs.dll`, the Explorer thumbnail provider), both default members, so `cargo build`, `cargo test` and `cargo clippy --all-targets` cover both; how the installer replaces the DLLs Explorer keeps loaded is in `docs/dev/architecture.md`.
 
 Releases: pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`, which runs `make_release.py` and publishes both files; the tag must equal the version in `Cargo.toml`. Creating or pushing a tag publishes a public release, so do it only when the user asks. `tools/setup.iss` installs per user. `.cargo/config.toml` links the CRT statically, so no VCRUNTIME140.dll is needed. These scripts mirror those of disk_flashlight, qview, qrec, metalmd and metalmpv; keep them in step (the PDFium steps are this project's own).
 
@@ -38,16 +38,16 @@ Toolchain: stable MSVC Rust plus VS 2022 Build Tools. In the Bash tool, `cargo` 
 
 ## PDFium
 
-PDFium is **not thread-safe**: every `FPDF_*` call is made on the one engine thread (`engine.rs`); the UI thread only sees plain data (pixels, sizes, text boxes). The pinned build and how to update it, the form-fill, progressive-render and page-closing rules and the timings are in `docs/pdfium.md`.
+PDFium is **not thread-safe**: every `FPDF_*` call is made on the one engine thread (`engine.rs`); the UI thread only sees plain data (pixels, sizes, text boxes). The pinned build and how to update it, the form-fill, progressive-render and page-closing rules and the timings are in `docs/dev/pdfium.md`.
 
 ## Architecture
 
-- `docs/architecture.md`: the viewer: start-up (`main.rs`), `app.rs` (windows and tabs, keys, modals, saving the settings), the engine thread and its scheduler (`engine.rs`), `document.rs`, the texture cache (`cache.rs`, `textures.rs`), the view (`view.rs`, `layout.rs`: geometry, spreads), `ui/` (the page area, toolbar, sidebar, menus, icons), search, selection, single instance, the `.pdf` association, the thumbnail provider (`thumbs/`), the settings and their keys, the update check, the workspace and installer.
-- `docs/pdfium.md`: getting and updating PDFium, its rules, `pdfium/sys.rs` and `pdfium/mod.rs`.
-- `docs/editing.md`: text, picture and page editing (experimental), `textline.rs`, the edited copy and what PDFium's content writer loses.
-- `docs/print.md`: printing (`print.rs`, `ui/print.rs`).
-- `docs/export.md`: saving as Word and PowerPoint (`export/`).
-- `docs/3d.md`: 3D artwork (`pdf3d/`, `prc/`, `scene3d.rs`, `view3d.rs`).
+- `docs/dev/architecture.md`: the viewer: start-up (`main.rs`), `app.rs` (windows and tabs, keys, modals, saving the settings), the engine thread and its scheduler (`engine.rs`), `document.rs`, the texture cache (`cache.rs`, `textures.rs`), the view (`view.rs`, `layout.rs`: geometry, spreads), `ui/` (the page area, toolbar, sidebar, menus, icons), search, selection, single instance, the `.pdf` association, the thumbnail provider (`thumbs/`), the settings and their keys, the update check, the workspace and installer.
+- `docs/dev/pdfium.md`: getting and updating PDFium, its rules, `pdfium/sys.rs` and `pdfium/mod.rs`.
+- `docs/dev/editing.md`: text, picture and page editing (experimental), `textline.rs`, the edited copy and what PDFium's content writer loses.
+- `docs/dev/print.md`: printing (`print.rs`, `ui/print.rs`).
+- `docs/dev/export.md`: saving as Word and PowerPoint (`export/`).
+- `docs/dev/3d.md`: 3D artwork (`pdf3d/`, `prc/`, `scene3d.rs`, `view3d.rs`).
 
 Rules that hold across areas:
 
@@ -61,7 +61,7 @@ Rules that hold across areas:
 ## Conventions
 
 - Every user-visible string goes through `tr!("English", "Русский")` (`i18n.rs`); the language follows the Windows UI language (`i18n::system_lang`, `GetUserDefaultUILanguage`) unless chosen in About (`i18n::LangChoice`, `system`/`en`/`ru` in the settings; applied in `App::new` before any text is made and at once when changed). Strings are built every frame, so nothing caches translated text. Log messages, CLI output and technical errors stay English.
-- Persisted state: `settings.rs`, JSON; the keys and their values are listed in `docs/architecture.md`.
+- Persisted state: `settings.rs`, JSON; the keys and their values are listed in `docs/dev/architecture.md`.
 - The version comes from `Cargo.toml` (`main::VERSION`, shown in About). Between releases it is the next version with `-dev`, the last number raised by one (after `0.1.0`, `0.1.1-dev`), and `build.rs` appends `git describe --tags --always --match v[0-9]*` (`0.1.1-dev (v0.1.0-2-g4bd494d)`); a release version is shown as is. Release: drop `-dev`, commit `Version X.Y.Z`, tag `vX.Y.Z` (release.yml checks the tag against `Cargo.toml`), then set the next `-dev` version (`X.Y.(Z+1)-dev`).
 - The release profile has `panic = "abort"` and no console: a panic shows a message box (`main::install_panic_hook`) and ends the program; in a command line mode (`win::attach_parent_console` sets `win::command_line`) it is printed on stderr alone, as a box would wait for a click no script gives. Diagnostics go through `esay!` (`let _ = writeln!(stderr)`), never `eprintln!`, which panics when stderr is a closed pipe: the dump of an export piped into `Select-Object -First` left the process waiting on that box. `f32::clamp` panics when its bounds cross; sizes read from files may be 0.
 - A commit has either no `Co-Authored-By` trailer or one naming the model that worked on the change (`Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, whichever model it was). Commit when a change is done and checked (tests, build), unrelated changes in separate commits; push only when the user asks.
