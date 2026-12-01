@@ -5,6 +5,7 @@
 //! `tools/prc_generate.py` from `schema/`.
 
 pub mod bits;
+pub mod compressed;
 pub mod container;
 pub mod context;
 mod double_table;
@@ -169,6 +170,23 @@ mod tests {
             for s in &file.structures {
                 let kinds: Vec<u32> = s.tessellation.tess.iter().map(|t| t.id_type).collect();
                 eprintln!("{label}: {} parts, tessellations {kinds:?}", s.tree.parts.len());
+                // Every compressed tessellation decodes, its arrays used up exactly.
+                for t in &s.tessellation.tess {
+                    if let Some(super::generated::Entity::Tess3dCompressed(c)) = &t.id {
+                        let g = super::compressed::decode(c).unwrap_or_else(|e| panic!("{label}: {e}"));
+                        let (min, max) = g.points.iter().fold(([f64::MAX; 3], [f64::MIN; 3]), |(lo, hi), p| {
+                            ([lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])], [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])])
+                        });
+                        eprintln!(
+                            "{label}: {} points, {} triangles, {} normals, {} made frames, box {min:?} .. {max:?}, origin {:?}",
+                            g.points.len(),
+                            g.corners.len() / 3,
+                            g.normals.len(),
+                            g.made_frames,
+                            c.origin
+                        );
+                    }
+                }
             }
         }
     }
