@@ -45,6 +45,7 @@ mod pixels;
 mod prc;
 #[allow(dead_code)]
 mod scene3d;
+mod view3d;
 mod placement;
 mod print;
 mod search;

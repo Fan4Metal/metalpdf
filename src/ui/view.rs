@@ -86,9 +86,23 @@ pub struct MenuContext {
     pub artwork: Option<usize>,
 }
 
+/// What the reader asked of a 3D artwork.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ArtworkAction {
+    /// Show its model (clicked, or its page opened and it asks so).
+    Open,
+    Close,
+    /// Back to the camera it started with.
+    Reset,
+    /// One of the document's views of it.
+    View(usize),
+}
+
 /// What the page area tells the app.
 #[derive(Default)]
 pub struct ViewOutput {
+    /// What the reader asked of 3D artworks, by index.
+    pub artwork_actions: Vec<(usize, ArtworkAction)>,
     /// The context menu: copy the selection, select the page, copy a
     /// link's address, a picture replaced (`true`) or deleted, the
     /// editing mode toggled.
@@ -148,7 +162,9 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
     let single = tab.view.mode == ViewMode::Single;
     let wheel = if ui.rect_contains_pointer(area) { wheel_notches(ui) } else { Wheel::default() };
     out.zoom_notches = wheel.zoom;
-    if single && wheel.scroll != 0.0 {
+    // A 3D model clicked and under the pointer takes the wheel.
+    let model_wheel = tab.models.wheel_target();
+    if single && wheel.scroll != 0.0 && model_wheel.is_none() {
         let layout = tab.view.layout(&tab.doc.sizes, tab.doc.fallback);
         tab.view.wheel_single(&layout, wheel.scroll, tab.doc.page_count);
     }
@@ -190,6 +206,10 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
     let image: &mut Option<ImageSel> = &mut tab.image;
     let tiles: &mut HashMap<u32, RenderKey> = &mut tab.tiles;
     let menu: &mut MenuContext = &mut tab.menu;
+    let models: &mut crate::view3d::Models = &mut tab.models;
+    let mut hovered_model: Option<usize> = None;
+    let mut models_focus: Option<usize> = None;
+    let mut clicked_off_models = false;
     let max_side = ui.input(|i| i.max_texture_side) as u64;
     let view = &mut tab.view;
 
@@ -199,7 +219,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
         // The mouse drags the selection, or the pages with the hand
         // (above), not the area; in single-page mode the wheel turns pages
         // (above), so it is not the area's either.
-        .scroll_source(if single { ScrollSource::SCROLL_BAR } else { ScrollSource::MOUSE_WHEEL | ScrollSource::SCROLL_BAR })
+        .scroll_source(if single || model_wheel.is_some() { ScrollSource::SCROLL_BAR } else { ScrollSource::MOUSE_WHEEL | ScrollSource::SCROLL_BAR })
         .vertical_scroll_offset(scroll_y)
         .horizontal_scroll_offset(scroll_x)
         .show_viewport(ui, |ui, viewport| {
@@ -558,35 +578,96 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                         }
                     }
                 }
-                // 3D artworks: a badge in the corner, which names the model
-                // when hovered; the context menu over the artwork saves it.
+                // 3D artworks: the model drawn in place once it is read
+                // (dragged it turns, with the right button or Shift it
+                // moves, the wheel zooms it once clicked); else a badge in
+                // the corner, which says what a click does.
                 if let (Some(artworks), Some(text)) = (tab.doc.artworks.as_ref(), text) {
                     for (k, art) in artworks.iter().enumerate().filter(|(_, a)| a.page == i) {
                         let screen = page_rect_to_screen(text.rect_to_page(art.rect), turns, size, rect);
                         if !screen.is_positive() {
                             continue;
                         }
-                        let badge = Rect::from_min_size(screen.min + vec2(4.0, 4.0), vec2(24.0, 16.0)).intersect(screen);
-                        let hint = ui.interact(badge, ui.scope_id().with(("artwork-badge", i, k)), Sense::hover());
-                        let fill = if hint.hovered() { palette.accent } else { palette.accent.gamma_multiply(0.8) };
-                        painter.rect_filled(badge, 3.0, fill);
-                        painter.text(badge.center(), egui::Align2::CENTER_CENTER, "3D", egui::FontId::proportional(11.0), Color32::WHITE);
-                        if hint.hovered() {
-                            painter.rect_stroke(screen, 0.0, Stroke::new(1.0, palette.accent), StrokeKind::Outside);
-                        }
-                        hint.on_hover_ui(|ui| {
-                            let kind = art.format.name();
-                            ui.label(RichText::new(tr!(format!("3D model ({kind})"), format!("3D-модель ({kind})"))).strong());
-                            if !art.name.is_empty() {
-                                ui.label(&art.name);
-                            }
-                            ui.label(tr!(
-                                "Viewing 3D models is not supported yet; the model can be saved from the context menu.",
-                                "Просмотр 3D-моделей пока не поддерживается; модель можно сохранить из контекстного меню."
-                            ));
-                        });
-                        if menu_opened && pointer.is_some_and(|pt| screen.contains(pt)) {
+                        let over = pointer.is_some_and(|pt| screen.contains(pt));
+                        if menu_opened && over {
                             menu.artwork = Some(k);
+                        }
+                        let clip = rect.intersect(painter.clip_rect());
+                        match models.get_mut(k) {
+                            Some(active) => {
+                                if let (crate::view3d::State::Ready(scene), Some(camera)) = (&active.state, active.camera.as_mut()) {
+                                    let frame3d = crate::view3d::Frame { camera: *camera, mode: active.mode, background: active.background, headlamp: active.headlamp };
+                                    painter.with_clip_rect(clip).add(crate::view3d::paint_callback(screen, active.renderer.clone(), scene.clone(), frame3d));
+                                    // Drags are the model's; clicks stay the page's (the menu).
+                                    let r = ui.interact(screen.intersect(clip), ui.scope_id().with(("artwork-3d", i, k)), Sense::drag());
+                                    if r.hovered() || r.dragged() {
+                                        hovered_model = Some(k);
+                                        ui.ctx().set_cursor_icon(if r.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab });
+                                    }
+                                    if r.drag_started() || (over && response.clicked()) {
+                                        models_focus = Some(k);
+                                    }
+                                    if r.dragged() {
+                                        let d = r.drag_delta();
+                                        let shift = ui.input(|inp| inp.modifiers.shift);
+                                        if r.dragged_by(PointerButton::Primary) && !shift {
+                                            camera.orbit(f64::from(d.x) * 0.01, f64::from(d.y) * 0.01);
+                                        } else {
+                                            camera.pan(f64::from(d.x), f64::from(d.y), f64::from(screen.width()), f64::from(screen.height()));
+                                        }
+                                        ui.ctx().request_repaint();
+                                    }
+                                    if model_wheel == Some(k) && wheel.scroll != 0.0 {
+                                        camera.zoom(1.15f64.powf(f64::from(wheel.scroll)));
+                                        ui.ctx().request_repaint();
+                                    }
+                                    if models_focus == Some(k) || model_wheel == Some(k) {
+                                        painter.with_clip_rect(clip).rect_stroke(screen, 0.0, Stroke::new(1.0, palette.accent.gamma_multiply(0.6)), StrokeKind::Outside);
+                                    }
+                                    if let Some(reason) = active.renderer.lock().ok().and_then(|r| r.failed().map(str::to_owned)) {
+                                        painter.with_clip_rect(clip).text(screen.center(), egui::Align2::CENTER_CENTER, reason, egui::FontId::proportional(12.0), palette.error);
+                                    }
+                                } else {
+                                    painter.with_clip_rect(clip).rect_filled(screen, 0.0, palette.paper);
+                                    painter.with_clip_rect(clip).text(screen.center(), egui::Align2::CENTER_CENTER, tr!("Reading the 3D model…", "Чтение 3D-модели…"), egui::FontId::proportional(13.0), palette.muted);
+                                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                                }
+                            }
+                            None => {
+                                let failed = models.failed.get(&k).cloned();
+                                let viewable = art.format == crate::pdf3d::Format::Prc && failed.is_none();
+                                // Shown on its own when the page opens, as the file asks.
+                                if viewable && art.activation != crate::pdf3d::Activation::Click && !models.dismissed.contains(&k) {
+                                    out.artwork_actions.push((k, ArtworkAction::Open));
+                                }
+                                let badge = Rect::from_min_size(screen.min + vec2(4.0, 4.0), vec2(24.0, 16.0)).intersect(screen);
+                                let hint = ui.interact(badge, ui.scope_id().with(("artwork-badge", i, k)), Sense::hover());
+                                let fill = if hint.hovered() || (over && viewable) { palette.accent } else { palette.accent.gamma_multiply(0.8) };
+                                painter.rect_filled(badge, 3.0, fill);
+                                painter.text(badge.center(), egui::Align2::CENTER_CENTER, "3D", egui::FontId::proportional(11.0), Color32::WHITE);
+                                if hint.hovered() || (over && viewable) {
+                                    painter.rect_stroke(screen, 0.0, Stroke::new(1.0, palette.accent), StrokeKind::Outside);
+                                }
+                                if over && viewable {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    if response.clicked() {
+                                        out.artwork_actions.push((k, ArtworkAction::Open));
+                                    }
+                                }
+                                hint.on_hover_ui(|ui| {
+                                    let kind = art.format.name();
+                                    ui.label(RichText::new(tr!(format!("3D model ({kind})"), format!("3D-модель ({kind})"))).strong());
+                                    if !art.name.is_empty() {
+                                        ui.label(&art.name);
+                                    }
+                                    let what = match (&failed, art.format) {
+                                        (Some(reason), _) => tr!(format!("It cannot be shown: {reason}"), format!("Её не удалось показать: {reason}")),
+                                        (None, crate::pdf3d::Format::Prc) => tr!("A click shows it; it can also be saved from the context menu.", "Щелчок показывает её; из контекстного меню её можно сохранить.").to_owned(),
+                                        _ => tr!("Viewing this format is not supported yet; the model can be saved from the context menu.", "Просмотр этого формата пока не поддерживается; модель можно сохранить из контекстного меню.").to_owned(),
+                                    };
+                                    ui.label(what);
+                                });
+                            }
                         }
                     }
                 }
@@ -612,6 +693,9 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                         }
                     }
                 }
+            }
+            if response.clicked() && hovered_model.is_none() {
+                clicked_off_models = true;
             }
             if let Some((screen, target)) = &hovered_link {
                 painter.rect_stroke(*screen, 2.0, Stroke::new(1.0, palette.link), StrokeKind::Outside);
@@ -640,6 +724,32 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                     ui.separator();
                 }
                 if let Some(k) = menu.artwork {
+                    let art = tab.doc.artworks.as_ref().and_then(|a| a.get(k));
+                    let shown = models.get(k).is_some();
+                    if shown {
+                        if item(ui, true, tr!("Initial view", "Исходный вид"), "") {
+                            out.artwork_actions.push((k, ArtworkAction::Reset));
+                            ui.close();
+                        }
+                        if let Some(art) = art.filter(|a| a.views.len() > 1) {
+                            ui.menu_button(tr!("Views", "Виды"), |ui| {
+                                for (v, view) in art.views.iter().enumerate() {
+                                    let name = if view.name.is_empty() { tr!(format!("View {}", v + 1), format!("Вид {}", v + 1)) } else { view.name.clone() };
+                                    if ui.button(name).clicked() {
+                                        out.artwork_actions.push((k, ArtworkAction::View(v)));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                        if item(ui, true, tr!("Close the 3D view", "Закрыть 3D-вид"), "") {
+                            out.artwork_actions.push((k, ArtworkAction::Close));
+                            ui.close();
+                        }
+                    } else if art.is_some_and(|a| a.format == crate::pdf3d::Format::Prc) && item(ui, true, tr!("Show the 3D model", "Показать 3D-модель"), "") {
+                        out.artwork_actions.push((k, ArtworkAction::Open));
+                        ui.close();
+                    }
                     if item(ui, true, tr!("Save the 3D model…", "Сохранить 3D-модель…"), "") {
                         out.save_artwork = Some(k);
                         ui.close();
@@ -776,6 +886,12 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
         });
     tab.selection = selection;
     tab.selecting = selecting;
+    tab.models.hovered = hovered_model;
+    if let Some(k) = models_focus {
+        tab.models.focused = Some(k);
+    } else if clicked_off_models {
+        tab.models.focused = None;
+    }
     // Where the scroll area ended up (the wheel, the bar; the hand moved
     // the pages before). A drag of the bar goes where it is dragged, in
     // single-page mode turning pages on the way.

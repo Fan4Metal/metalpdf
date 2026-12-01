@@ -86,6 +86,8 @@ pub struct Tab {
     pub image: Option<ImageSel>,
     /// A short message for the toolbar (an edit refused, a save).
     pub notice: Option<(String, Instant)>,
+    /// The 3D artworks shown, or being read.
+    pub models: crate::view3d::Models,
 }
 
 /// A line of text objects being edited in place.
@@ -156,6 +158,7 @@ impl Tab {
             editor: None,
             image: None,
             notice: None,
+            models: Default::default(),
         }
     }
 
@@ -435,6 +438,34 @@ enum ArtworkNews {
     Found { doc: DocId, result: Result<Vec<crate::pdf3d::Artwork>, String> },
     /// A model was written to `path`.
     Saved { doc: DocId, path: PathBuf, result: Result<(), String> },
+    /// The scene of artwork `index`, read to be shown.
+    Scene { doc: DocId, index: usize, result: Result<crate::scene3d::Scene, String> },
+}
+
+/// Reads the scene of `artwork` of the file at `path` on a thread of its
+/// own, for the page to show.
+fn read_scene(ctx: &egui::Context, send: Sender<ArtworkNews>, doc: DocId, index: usize, path: PathBuf, artwork: crate::pdf3d::Artwork) {
+    let ctx = ctx.clone();
+    let _ = std::thread::Builder::new().name("3D scene".into()).spawn(move || {
+        let started = Instant::now();
+        let result = crate::pdf3d::extract(&path, &artwork).map_err(|e| e.to_string()).and_then(|data| match crate::pdf3d::Format::sniff(&data) {
+            crate::pdf3d::Format::Prc => {
+                let scene = crate::prc::scene_of(&data).map_err(|e| e.to_string())?;
+                if scene.triangle_count() == 0 {
+                    return Err(tr!("the model has no mesh to show (exact geometry only)", "в модели нет сетки для показа (только точная геометрия)").to_owned());
+                }
+                Ok(scene)
+            }
+            crate::pdf3d::Format::U3d => Err(tr!("U3D models are not shown yet", "модели U3D пока не показываются").to_owned()),
+            crate::pdf3d::Format::Unknown => Err(tr!("the model is in a format that is not known", "модель в неизвестном формате").to_owned()),
+        });
+        match &result {
+            Ok(s) => log::debug!("3D scene of artwork {index}: {} triangles in {:.1} ms", s.triangle_count(), started.elapsed().as_secs_f64() * 1e3),
+            Err(e) => log::debug!("3D scene of artwork {index}: {e}"),
+        }
+        let _ = send.send(ArtworkNews::Scene { doc, index, result });
+        ctx.request_repaint();
+    });
 }
 
 /// A file name for `name` in a dialog: what Windows refuses in names
@@ -889,6 +920,19 @@ impl App {
                         tab.doc.artworks = Some(Arc::new(found));
                     }
                 }
+                ArtworkNews::Scene { doc, index, result } => {
+                    if let Some(tab) = self.windows.iter_mut().flat_map(|w| w.tabs.iter_mut()).find(|t| t.doc.id == doc)
+                        && let Some(art) = tab.doc.artworks.as_ref().and_then(|a| a.get(index)).cloned()
+                    {
+                        match result {
+                            Ok(scene) => tab.models.ready(index, &art, scene),
+                            Err(e) => {
+                                tab.notify(tr!(format!("The 3D model cannot be shown: {e}"), format!("3D-модель не удалось показать: {e}")));
+                                tab.models.fail(index, e);
+                            }
+                        }
+                    }
+                }
                 ArtworkNews::Saved { doc, path, result } => {
                     if let Some(tab) = self.windows.iter_mut().flat_map(|w| w.tabs.iter_mut()).find(|t| t.doc.id == doc) {
                         let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -974,6 +1018,7 @@ impl App {
                 let page_shift = t.doc.page_shift;
                 t.doc = DocState::new(new_id);
                 t.doc.page_shift = page_shift;
+                t.models = Default::default();
                 t.editor = None;
                 t.image = None;
                 t.selection = None;
@@ -1390,6 +1435,7 @@ impl App {
                         let engine = &self.engine;
                         if let Some(tab) = self.windows.iter_mut().flat_map(|w| w.tabs.iter_mut()).find(|t| t.doc.id == doc) {
                             tab.doc.restructure(engine, *page_count);
+                            tab.models = Default::default();
                             let count = page_count.max(&1) - 1;
                             if tab.view.anchor.page > count {
                                 tab.view.anchor.page = count;
@@ -2614,6 +2660,7 @@ impl App {
         let engine = &self.engine;
         let mut replace_image = None;
         let mut save_artwork = None;
+        let artwork_news = self.artwork_news.0.clone();
         let ppp = ui.ctx().pixels_per_point();
         let cursor = self.windows[cur].hwnd.and_then(crate::win::cursor_pos).map(|[x, y]| egui::pos2(x / ppp, y / ppp));
         let Some(tab) = self.windows[cur].active_tab_mut() else {
@@ -2717,6 +2764,21 @@ impl App {
                 }
                 if let Some(index) = out.save_artwork {
                     save_artwork = Some((tab.id, index));
+                }
+                // 3D artworks: shown, closed, turned to a view.
+                for (index, action) in out.artwork_actions {
+                    let Some(art) = tab.doc.artworks.as_ref().and_then(|a| a.get(index)).cloned() else { continue };
+                    match action {
+                        crate::ui::view::ArtworkAction::Open => {
+                            if tab.models.get(index).is_none() && !tab.models.failed.contains_key(&index) {
+                                tab.models.open(index, &art);
+                                read_scene(ui.ctx(), artwork_news.clone(), tab.doc.id, index, tab.path.clone(), art);
+                            }
+                        }
+                        crate::ui::view::ArtworkAction::Close => tab.models.close(index),
+                        crate::ui::view::ArtworkAction::Reset => tab.models.set_view(index, None),
+                        crate::ui::view::ArtworkAction::View(v) => tab.models.set_view(index, art.views.get(v)),
+                    }
                 }
                 if let Some((page, object)) = out.copy_image {
                     engine.request(Request::ImagePixels { id: tab.doc.id, page, object });
@@ -3103,6 +3165,9 @@ impl eframe::App for App {
         let ctx = root_ui.ctx().clone();
         self.frame += 1;
         crate::textures::delete_dropped();
+        if let Some(gl) = frame.gl() {
+            crate::view3d::delete_garbage(gl);
+        }
         self.updates.poll();
         self.uncloak(&ctx);
         self.poll_engine(&ctx);

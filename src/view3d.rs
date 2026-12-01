@@ -1,0 +1,993 @@
+//! Showing a 3D scene on the page: the camera a PDF view gives and its
+//! orbit, pan and zoom; the feature edges of the meshes; and the OpenGL
+//! renderer egui calls back while it paints (`egui_glow::CallbackFn`):
+//! the scene drawn into an off-screen multisampled framebuffer with a
+//! depth buffer, the size of the part of the artwork in view, and blitted
+//! into the window inside egui's clip.
+//!
+//! PDF cameras (`C2W`) look along their +Z with +Y up and, as files are
+//! written, +X to the viewer's left; the orbit's centre is `CO` along +Z.
+
+use std::sync::{Arc, Mutex};
+
+use glow::HasContext;
+
+use crate::pdf3d::{Binding, Projection, View};
+use crate::scene3d::{Mat4, Scene};
+
+pub type V3 = [f64; 3];
+
+fn add(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn scale(a: V3, s: f64) -> V3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+fn dot(a: V3, b: V3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn unit(a: V3) -> V3 {
+    let l = dot(a, a).sqrt();
+    if l > 1e-300 { scale(a, 1.0 / l) } else { [0.0, 0.0, 1.0] }
+}
+
+/// Rotates `v` round the unit axis `k` by `angle` (Rodrigues).
+fn rotate(v: V3, k: V3, angle: f64) -> V3 {
+    let (s, c) = angle.sin_cos();
+    add(add(scale(v, c), scale(cross(k, v), s)), scale(k, dot(k, v) * (1.0 - c)))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lens {
+    /// Vertical field of view in radians is worked out per frame from
+    /// `fov` (radians) across `binding`.
+    Perspective { fov: f64, binding: Binding },
+    /// `extent` scene units across `binding`.
+    Orthographic { extent: f64, binding: Binding },
+}
+
+/// Where the camera is and how it sees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    /// The centre of orbit.
+    pub target: V3,
+    /// From the target to the eye, along `back`.
+    pub distance: f64,
+    /// The eye's axes in the scene: right, up and back (OpenGL's eye
+    /// space: the eye looks along -back).
+    pub right: V3,
+    pub up: V3,
+    pub back: V3,
+    pub lens: Lens,
+}
+
+impl Camera {
+    /// The camera of a PDF view, or one that frames `bounds` from an
+    /// oblique direction when the view gives none.
+    pub fn of_view(view: Option<&View>, bounds: Option<([f32; 3], [f32; 3])>) -> Camera {
+        let (center, radius) = match bounds {
+            Some((lo, hi)) => {
+                let c = [f64::from(lo[0] + hi[0]) / 2.0, f64::from(lo[1] + hi[1]) / 2.0, f64::from(lo[2] + hi[2]) / 2.0];
+                let d = [f64::from(hi[0] - lo[0]), f64::from(hi[1] - lo[1]), f64::from(hi[2] - lo[2])];
+                (c, (dot(d, d).sqrt() / 2.0).max(1e-6))
+            }
+            None => ([0.0; 3], 1.0),
+        };
+        let lens = match view.and_then(|v| v.projection) {
+            Some(Projection::Orthographic { scale, binding }) if scale > 0.0 && scale.is_finite() => Lens::Orthographic { extent: 1.0 / f64::from(scale), binding },
+            Some(Projection::Perspective { fov, binding }) if fov > 0.0 && fov < 180.0 => Lens::Perspective { fov: f64::from(fov).to_radians(), binding },
+            _ => Lens::Perspective { fov: 30f64.to_radians(), binding: Binding::Min },
+        };
+        if let Some(c) = view.and_then(|v| v.c2w) {
+            let c: Vec<f64> = c.iter().map(|&v| f64::from(v)).collect();
+            let x = [c[0], c[1], c[2]];
+            let y = [c[3], c[4], c[5]];
+            let z = [c[6], c[7], c[8]];
+            let position = [c[9], c[10], c[11]];
+            let mut forward = unit(z);
+            if dot(z, z) < 1e-24 {
+                forward = [0.0, 0.0, 1.0];
+            }
+            let up = unit(y);
+            // X to the viewer's left as files are written: right is -X;
+            // made from the others, so that the axes are square.
+            let right = unit(cross(forward, up));
+            let _ = x;
+            let orbit = view.and_then(|v| v.orbit).map(f64::from).filter(|d| d.is_finite() && *d > 1e-9);
+            let distance = orbit.unwrap_or_else(|| dot(sub(center, position), forward).max(radius));
+            let target = add(position, scale(forward, distance));
+            let up = unit(cross(right, forward));
+            return Camera { target, distance, right, up, back: scale(forward, -1.0), lens };
+        }
+        // No camera: from the front right, above, the whole box in view.
+        let back = unit([1.0, -1.0, 0.8]);
+        let right = unit(cross([0.0, 0.0, 1.0], back));
+        let up = cross(back, right);
+        let lens = match lens {
+            Lens::Orthographic { binding, .. } => Lens::Orthographic { extent: radius * 2.4, binding },
+            other => other,
+        };
+        let fov = match lens {
+            Lens::Perspective { fov, .. } => fov,
+            Lens::Orthographic { .. } => 30f64.to_radians(),
+        };
+        let distance = radius * 1.15 / (fov / 2.0).tan();
+        Camera { target: center, distance, right, up, back, lens }
+    }
+
+    pub fn eye(&self) -> V3 {
+        add(self.target, scale(self.back, self.distance))
+    }
+
+    /// Turns the camera round the target: `yaw` round its up axis, `pitch`
+    /// round its right axis (radians).
+    pub fn orbit(&mut self, yaw: f64, pitch: f64) {
+        // Round the camera's up, then round its new right; the axes made
+        // square again (right = up × back).
+        let up = self.up;
+        let back = rotate(self.back, up, -yaw);
+        let right = rotate(self.right, up, -yaw);
+        self.back = unit(rotate(back, right, -pitch));
+        self.up = unit(rotate(up, right, -pitch));
+        self.right = unit(cross(self.up, self.back));
+        self.up = unit(cross(self.back, self.right));
+    }
+
+    /// Scene units a pixel at the target, for a viewport `height` pixels
+    /// high of aspect `aspect`.
+    pub fn units_per_pixel(&self, width: f64, height: f64) -> f64 {
+        let half = self.half_height(width / height.max(1.0));
+        2.0 * half / height.max(1.0)
+    }
+
+    /// Moves the target by pixels of the view (right and up positive).
+    pub fn pan(&mut self, dx: f64, dy: f64, width: f64, height: f64) {
+        let u = self.units_per_pixel(width, height);
+        self.target = add(self.target, add(scale(self.right, -dx * u), scale(self.up, dy * u)));
+    }
+
+    /// Brings the model nearer (`factor` > 1) or further.
+    pub fn zoom(&mut self, factor: f64) {
+        let factor = factor.clamp(0.01, 100.0);
+        match &mut self.lens {
+            Lens::Perspective { .. } => self.distance = (self.distance / factor).max(1e-9),
+            Lens::Orthographic { extent, .. } => *extent = (*extent / factor).max(1e-12),
+        }
+    }
+
+    /// Half the height of the view at the target, in scene units.
+    fn half_height(&self, aspect: f64) -> f64 {
+        let across = |binding: Binding, value: f64| -> f64 {
+            // `value` across the bound dimension, as a height.
+            let vertical = match binding {
+                Binding::Width => false,
+                Binding::Height => true,
+                Binding::Min => aspect >= 1.0,
+                Binding::Max => aspect < 1.0,
+            };
+            if vertical { value } else { value / aspect.max(1e-9) }
+        };
+        match self.lens {
+            Lens::Orthographic { extent, binding } => across(binding, extent) / 2.0,
+            Lens::Perspective { fov, binding } => {
+                let half_tan = (fov / 2.0).tan();
+                across(binding, half_tan) * self.distance
+            }
+        }
+    }
+
+    /// The view matrix (scene to eye).
+    pub fn view_matrix(&self) -> Mat4 {
+        let e = self.eye();
+        let (r, u, b) = (self.right, self.up, self.back);
+        [
+            r[0] as f32, u[0] as f32, b[0] as f32, 0.0,
+            r[1] as f32, u[1] as f32, b[1] as f32, 0.0,
+            r[2] as f32, u[2] as f32, b[2] as f32, 0.0,
+            -dot(r, e) as f32, -dot(u, e) as f32, -dot(b, e) as f32, 1.0,
+        ]
+    }
+
+    /// The projection for a viewport of `aspect`, depth to cover a sphere
+    /// of `radius` round `center`.
+    pub fn projection(&self, aspect: f64, center: V3, radius: f64) -> Mat4 {
+        let half_h = self.half_height(aspect);
+        let half_w = half_h * aspect;
+        let to_center = dot(sub(center, self.eye()), scale(self.back, -1.0));
+        let radius = radius.max(1e-6);
+        match self.lens {
+            Lens::Orthographic { .. } => {
+                let near = to_center - radius * 1.5;
+                let far = to_center + radius * 1.5;
+                ortho(-half_w, half_w, -half_h, half_h, near, far)
+            }
+            Lens::Perspective { .. } => {
+                let far = (to_center + radius * 1.5).max(1e-6);
+                let near = (to_center - radius * 1.5).max(far / 2000.0);
+                // The frustum through the view's half height at the target.
+                let k = near / self.distance.max(1e-12);
+                frustum(-half_w * k, half_w * k, -half_h * k, half_h * k, near, far)
+            }
+        }
+    }
+}
+
+fn ortho(l: f64, r: f64, b: f64, t: f64, n: f64, f: f64) -> Mat4 {
+    [
+        (2.0 / (r - l)) as f32, 0.0, 0.0, 0.0,
+        0.0, (2.0 / (t - b)) as f32, 0.0, 0.0,
+        0.0, 0.0, (-2.0 / (f - n)) as f32, 0.0,
+        (-(r + l) / (r - l)) as f32, (-(t + b) / (t - b)) as f32, (-(f + n) / (f - n)) as f32, 1.0,
+    ]
+}
+
+fn frustum(l: f64, r: f64, b: f64, t: f64, n: f64, f: f64) -> Mat4 {
+    [
+        (2.0 * n / (r - l)) as f32, 0.0, 0.0, 0.0,
+        0.0, (2.0 * n / (t - b)) as f32, 0.0, 0.0,
+        ((r + l) / (r - l)) as f32, ((t + b) / (t - b)) as f32, (-(f + n) / (f - n)) as f32, -1.0,
+        0.0, 0.0, (-2.0 * f * n / (f - n)) as f32, 0.0,
+    ]
+}
+
+/// The matrix that takes the part `[x0, x1] × [y0, y1]` of normalised
+/// device coordinates to the whole: a view of only a part of the artwork.
+pub fn sub_view(x0: f64, x1: f64, y0: f64, y1: f64) -> Mat4 {
+    let (sx, sy) = (2.0 / (x1 - x0), 2.0 / (y1 - y0));
+    [sx as f32, 0.0, 0.0, 0.0, 0.0, sy as f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, (-(x1 + x0) / (x1 - x0)) as f32, (-(y1 + y0) / (y1 - y0)) as f32, 0.0, 1.0]
+}
+
+/// The edges a CAD drawing outlines: where two triangles meet at
+/// `crease_degrees` or more, and where a triangle has no neighbour. Pairs
+/// of vertex indices of the mesh; points are matched by position, as
+/// vertices are split where normals differ.
+pub fn feature_edges(mesh: &crate::scene3d::Mesh, crease_degrees: f32) -> Vec<u32> {
+    use std::collections::HashMap;
+    let key = |i: u32| {
+        let p = mesh.positions[i as usize];
+        [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()]
+    };
+    let mut point_of: HashMap<[u32; 3], u32> = HashMap::new();
+    let mut points = Vec::with_capacity(mesh.positions.len());
+    for i in 0..mesh.positions.len() as u32 {
+        let next = point_of.len() as u32;
+        points.push(*point_of.entry(key(i)).or_insert(next));
+    }
+    let normal = |t: usize| {
+        let p = |k: usize| mesh.positions[mesh.indices[t * 3 + k] as usize];
+        let (a, b, c) = (p(0), p(1), p(2));
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if l > 0.0 { [n[0] / l, n[1] / l, n[2] / l] } else { [0.0; 3] }
+    };
+    // Per edge of points: a vertex pair to draw it with and its triangles.
+    type Edge = ((u32, u32), Vec<usize>);
+    let mut edges: HashMap<(u32, u32), Edge> = HashMap::new();
+    for t in 0..mesh.indices.len() / 3 {
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let (va, vb) = (mesh.indices[t * 3 + a], mesh.indices[t * 3 + b]);
+            let (pa, pb) = (points[va as usize], points[vb as usize]);
+            if pa == pb {
+                continue;
+            }
+            let k = if pa < pb { (pa, pb) } else { (pb, pa) };
+            edges.entry(k).or_insert(((va, vb), Vec::new())).1.push(t);
+        }
+    }
+    let cosine = crease_degrees.to_radians().cos();
+    let mut out = Vec::new();
+    let mut keys: Vec<_> = edges.keys().copied().collect();
+    keys.sort_unstable();
+    for k in keys {
+        let ((va, vb), ts) = &edges[&k];
+        let sharp = match ts.as_slice() {
+            [a, b] => {
+                let (n, m) = (normal(*a), normal(*b));
+                n[0] * m[0] + n[1] * m[1] + n[2] * m[2] < cosine
+            }
+            // A border, or an edge of more than two triangles.
+            _ => true,
+        };
+        if sharp {
+            out.push(*va);
+            out.push(*vb);
+        }
+    }
+    out
+}
+
+/// How the artwork is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderMode {
+    Solid,
+    /// Solid with its edges outlined.
+    SolidOutline,
+    Wireframe,
+}
+
+impl RenderMode {
+    pub fn of_name(name: Option<&str>) -> RenderMode {
+        match name {
+            Some("SolidOutline" | "SolidWireframe" | "Illustration" | "ShadedIllustration" | "HiddenWireframe" | "ShadedWireframe") => RenderMode::SolidOutline,
+            Some("Wireframe" | "TransparentWireframe" | "BoundingBox" | "TransparentBoundingBox" | "TransparentBoundingBoxOutline") => RenderMode::Wireframe,
+            _ => RenderMode::Solid,
+        }
+    }
+}
+
+/// What a frame needs besides the scene.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    pub camera: Camera,
+    pub mode: RenderMode,
+    pub background: [f32; 3],
+    /// The light comes from the camera (`Headlamp`); else a key light from
+    /// above left and a fill from the camera.
+    pub headlamp: bool,
+}
+
+/// GL objects to delete once the frame that may draw them is painted.
+static GARBAGE: Mutex<Vec<Garbage>> = Mutex::new(Vec::new());
+
+enum Garbage {
+    Buffer(glow::Buffer),
+    VertexArray(glow::VertexArray),
+    Program(glow::Program),
+    Framebuffer(glow::Framebuffer),
+    Renderbuffer(glow::Renderbuffer),
+}
+
+/// Deletes what renderers left: at the start of a frame, and in a callback.
+pub fn delete_garbage(gl: &glow::Context) {
+    let list = std::mem::take(&mut *GARBAGE.lock().unwrap_or_else(|e| e.into_inner()));
+    for g in list {
+        unsafe {
+            match g {
+                Garbage::Buffer(b) => gl.delete_buffer(b),
+                Garbage::VertexArray(v) => gl.delete_vertex_array(v),
+                Garbage::Program(p) => gl.delete_program(p),
+                Garbage::Framebuffer(f) => gl.delete_framebuffer(f),
+                Garbage::Renderbuffer(r) => gl.delete_renderbuffer(r),
+            }
+        }
+    }
+}
+
+struct GpuMesh {
+    vao: glow::VertexArray,
+    buffers: Vec<glow::Buffer>,
+    edges: Option<(glow::Buffer, i32)>,
+}
+
+struct Target {
+    fbo: glow::Framebuffer,
+    color: glow::Renderbuffer,
+    depth: glow::Renderbuffer,
+    size: (i32, i32),
+}
+
+/// The GL side of one artwork, made in the first callback.
+#[derive(Default)]
+pub struct Renderer {
+    program: Option<Program>,
+    meshes: Vec<GpuMesh>,
+    target: Option<Target>,
+    failed: Option<String>,
+}
+
+struct Program {
+    program: glow::Program,
+    mvp: Option<glow::UniformLocation>,
+    model_view: Option<glow::UniformLocation>,
+    normal_matrix: Option<glow::UniformLocation>,
+    ambient: Option<glow::UniformLocation>,
+    diffuse: Option<glow::UniformLocation>,
+    specular: Option<glow::UniformLocation>,
+    emissive: Option<glow::UniformLocation>,
+    opacity: Option<glow::UniformLocation>,
+    shininess: Option<glow::UniformLocation>,
+    use_colors: Option<glow::UniformLocation>,
+    flat: Option<glow::UniformLocation>,
+    flat_color: Option<glow::UniformLocation>,
+    headlamp: Option<glow::UniformLocation>,
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        let mut garbage = GARBAGE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = self.program.take() {
+            garbage.push(Garbage::Program(p.program));
+        }
+        for m in self.meshes.drain(..) {
+            garbage.push(Garbage::VertexArray(m.vao));
+            garbage.extend(m.buffers.into_iter().map(Garbage::Buffer));
+            if let Some((b, _)) = m.edges {
+                garbage.push(Garbage::Buffer(b));
+            }
+        }
+        if let Some(t) = self.target.take() {
+            garbage.push(Garbage::Framebuffer(t.fbo));
+            garbage.push(Garbage::Renderbuffer(t.color));
+            garbage.push(Garbage::Renderbuffer(t.depth));
+        }
+    }
+}
+
+const VERTEX: &str = r#"#version 330 core
+layout(location = 0) in vec3 a_position;
+layout(location = 1) in vec3 a_normal;
+layout(location = 2) in vec4 a_color;
+uniform mat4 u_mvp;
+uniform mat4 u_model_view;
+uniform mat3 u_normal_matrix;
+out vec3 v_normal;
+out vec3 v_eye;
+out vec4 v_color;
+void main() {
+    v_normal = u_normal_matrix * a_normal;
+    v_eye = (u_model_view * vec4(a_position, 1.0)).xyz;
+    v_color = a_color;
+    gl_Position = u_mvp * vec4(a_position, 1.0);
+}
+"#;
+
+const FRAGMENT: &str = r#"#version 330 core
+in vec3 v_normal;
+in vec3 v_eye;
+in vec4 v_color;
+uniform vec3 u_ambient;
+uniform vec3 u_diffuse;
+uniform vec3 u_specular;
+uniform vec3 u_emissive;
+uniform float u_opacity;
+uniform float u_shininess;
+uniform bool u_use_colors;
+uniform bool u_flat;
+uniform vec4 u_flat_color;
+uniform bool u_headlamp;
+out vec4 o_color;
+vec3 light(vec3 n, vec3 v, vec3 l, vec3 color, vec3 diffuse) {
+    float d = max(dot(n, l), 0.0);
+    vec3 h = normalize(l + v);
+    float s = d > 0.0 ? pow(max(dot(n, h), 0.0), u_shininess) : 0.0;
+    return color * (diffuse * d + u_specular * s);
+}
+void main() {
+    if (u_flat) {
+        o_color = u_flat_color;
+        return;
+    }
+    vec3 n = normalize(v_normal);
+    // Both sides of a surface are lit: CAD meshes are not always closed or
+    // wound one way.
+    if (!gl_FrontFacing) n = -n;
+    vec3 v = normalize(-v_eye);
+    vec3 diffuse = u_use_colors ? v_color.rgb : u_diffuse;
+    vec3 c = u_emissive + u_ambient * 0.25;
+    if (u_headlamp) {
+        c += light(n, v, vec3(0.0, 0.0, 1.0), vec3(0.85), diffuse);
+    } else {
+        c += light(n, v, normalize(vec3(-0.5, 0.6, 0.65)), vec3(0.7), diffuse);
+        c += light(n, v, vec3(0.0, 0.0, 1.0), vec3(0.35), diffuse);
+    }
+    o_color = vec4(c, u_opacity * (u_use_colors ? v_color.a : 1.0));
+}
+"#;
+
+impl Renderer {
+    pub fn failed(&self) -> Option<&str> {
+        self.failed.as_deref()
+    }
+
+    unsafe fn compile(gl: &glow::Context) -> Result<Program, String> {
+        unsafe {
+            let program = gl.create_program()?;
+            let mut shaders = Vec::new();
+            for (kind, source) in [(glow::VERTEX_SHADER, VERTEX), (glow::FRAGMENT_SHADER, FRAGMENT)] {
+                let s = gl.create_shader(kind)?;
+                gl.shader_source(s, source);
+                gl.compile_shader(s);
+                if !gl.get_shader_compile_status(s) {
+                    let log = gl.get_shader_info_log(s);
+                    gl.delete_shader(s);
+                    gl.delete_program(program);
+                    return Err(format!("shader: {log}"));
+                }
+                gl.attach_shader(program, s);
+                shaders.push(s);
+            }
+            gl.link_program(program);
+            for s in shaders {
+                gl.detach_shader(program, s);
+                gl.delete_shader(s);
+            }
+            if !gl.get_program_link_status(program) {
+                let log = gl.get_program_info_log(program);
+                gl.delete_program(program);
+                return Err(format!("program: {log}"));
+            }
+            let u = |name: &str| gl.get_uniform_location(program, name);
+            Ok(Program {
+                program,
+                mvp: u("u_mvp"),
+                model_view: u("u_model_view"),
+                normal_matrix: u("u_normal_matrix"),
+                ambient: u("u_ambient"),
+                diffuse: u("u_diffuse"),
+                specular: u("u_specular"),
+                emissive: u("u_emissive"),
+                opacity: u("u_opacity"),
+                shininess: u("u_shininess"),
+                use_colors: u("u_use_colors"),
+                flat: u("u_flat"),
+                flat_color: u("u_flat_color"),
+                headlamp: u("u_headlamp"),
+            })
+        }
+    }
+
+    unsafe fn upload(gl: &glow::Context, scene: &Scene) -> Result<Vec<GpuMesh>, String> {
+        let mut out = Vec::with_capacity(scene.meshes.len());
+        for mesh in &scene.meshes {
+            unsafe {
+                let vao = gl.create_vertex_array()?;
+                gl.bind_vertex_array(Some(vao));
+                let mut buffers = Vec::new();
+                let attribute = |gl: &glow::Context, location: u32, bytes: &[u8], size: i32, kind: u32, normalized: bool| -> Result<glow::Buffer, String> {
+                    let b = gl.create_buffer()?;
+                    gl.bind_buffer(glow::ARRAY_BUFFER, Some(b));
+                    gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
+                    gl.enable_vertex_attrib_array(location);
+                    // glVertexAttribPointer, whatever the type: bytes of
+                    // colours are normalised to 0–1.
+                    gl.vertex_attrib_pointer_f32(location, size, kind, normalized, 0, 0);
+                    Ok(b)
+                };
+                let floats = |v: &[[f32; 3]]| -> Vec<u8> { v.iter().flat_map(|p| p.iter().flat_map(|f| f.to_le_bytes())).collect() };
+                buffers.push(attribute(gl, 0, &floats(&mesh.positions), 3, glow::FLOAT, false)?);
+                buffers.push(attribute(gl, 1, &floats(&mesh.normals), 3, glow::FLOAT, false)?);
+                if mesh.colors.len() == mesh.positions.len() && !mesh.colors.is_empty() {
+                    let bytes: Vec<u8> = mesh.colors.iter().flatten().copied().collect();
+                    buffers.push(attribute(gl, 2, &bytes, 4, glow::UNSIGNED_BYTE, true)?);
+                } else {
+                    gl.disable_vertex_attrib_array(2);
+                    gl.vertex_attrib_4_f32(2, 1.0, 1.0, 1.0, 1.0);
+                }
+                let ebo = gl.create_buffer()?;
+                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
+                let indices: Vec<u8> = mesh.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+                gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &indices, glow::STATIC_DRAW);
+                buffers.push(ebo);
+                gl.bind_vertex_array(None);
+                gl.bind_buffer(glow::ARRAY_BUFFER, None);
+                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
+                // The outline's edges, an index buffer of its own.
+                let edges = feature_edges(mesh, 45.0);
+                let edges = if edges.is_empty() {
+                    None
+                } else {
+                    let b = gl.create_buffer()?;
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(b));
+                    let bytes: Vec<u8> = edges.iter().flat_map(|i| i.to_le_bytes()).collect();
+                    gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &bytes, glow::STATIC_DRAW);
+                    gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
+                    Some((b, edges.len() as i32))
+                };
+                out.push(GpuMesh { vao, buffers, edges });
+            }
+        }
+        Ok(out)
+    }
+
+    /// A framebuffer of `size` pixels, multisampled.
+    unsafe fn target(&mut self, gl: &glow::Context, size: (i32, i32)) -> Result<glow::Framebuffer, String> {
+        if let Some(t) = &self.target
+            && t.size == size
+        {
+            return Ok(t.fbo);
+        }
+        unsafe {
+            if let Some(t) = self.target.take() {
+                gl.delete_framebuffer(t.fbo);
+                gl.delete_renderbuffer(t.color);
+                gl.delete_renderbuffer(t.depth);
+            }
+            let samples = gl.get_parameter_i32(glow::MAX_SAMPLES).clamp(0, 4);
+            let fbo = gl.create_framebuffer()?;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            let color = gl.create_renderbuffer()?;
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
+            gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, samples, glow::RGBA8, size.0, size.1);
+            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(color));
+            let depth = gl.create_renderbuffer()?;
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
+            gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, samples, glow::DEPTH_COMPONENT24, size.0, size.1);
+            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::RENDERBUFFER, Some(depth));
+            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            self.target = Some(Target { fbo, color, depth, size });
+            if status != glow::FRAMEBUFFER_COMPLETE {
+                return Err(format!("framebuffer status {status:#x}"));
+            }
+            Ok(fbo)
+        }
+    }
+
+    /// Draws `scene` as `frame` says into the part `shown` of the
+    /// artwork's rectangle `full` (both in window pixels from the bottom
+    /// left: x, y, width, height), then into the window.
+    pub fn paint(&mut self, gl: &glow::Context, scene: &Scene, frame: &Frame, full: [i32; 4], shown: [i32; 4]) {
+        if self.failed.is_some() || shown[2] <= 0 || shown[3] <= 0 || full[2] <= 0 || full[3] <= 0 {
+            return;
+        }
+        delete_garbage(gl);
+        if let Err(e) = unsafe { self.paint_inner(gl, scene, frame, full, shown) } {
+            log::warn!("3D view: {e}");
+            self.failed = Some(e);
+        }
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.bind_vertex_array(None);
+            gl.use_program(None);
+            gl.disable(glow::DEPTH_TEST);
+            gl.disable(glow::POLYGON_OFFSET_FILL);
+            gl.depth_mask(true);
+        }
+    }
+
+    unsafe fn paint_inner(&mut self, gl: &glow::Context, scene: &Scene, frame: &Frame, full: [i32; 4], shown: [i32; 4]) -> Result<(), String> {
+        unsafe {
+            if self.program.is_none() {
+                self.program = Some(Self::compile(gl)?);
+                self.meshes = Self::upload(gl, scene)?;
+            }
+            let size = (shown[2], shown[3]);
+            let fbo = self.target(gl, size)?;
+            let p = self.program.as_ref().expect("compiled");
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.viewport(0, 0, size.0, size.1);
+            gl.disable(glow::SCISSOR_TEST);
+            gl.disable(glow::BLEND);
+            gl.color_mask(true, true, true, true);
+            let bg = frame.background;
+            gl.clear_color(bg[0], bg[1], bg[2], 1.0);
+            gl.depth_mask(true);
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_func(glow::LEQUAL);
+            gl.disable(glow::CULL_FACE);
+            gl.use_program(Some(p.program));
+
+            // The projection of the whole artwork, then the part shown.
+            let aspect = f64::from(full[2]) / f64::from(full[3]);
+            let (center, radius) = match scene.bounds() {
+                Some((lo, hi)) => {
+                    let c = [f64::from(lo[0] + hi[0]) / 2.0, f64::from(lo[1] + hi[1]) / 2.0, f64::from(lo[2] + hi[2]) / 2.0];
+                    let d = [f64::from(hi[0] - lo[0]), f64::from(hi[1] - lo[1]), f64::from(hi[2] - lo[2])];
+                    (c, dot(d, d).sqrt() / 2.0)
+                }
+                None => (frame.camera.target, 1.0),
+            };
+            let projection = frame.camera.projection(aspect, center, radius);
+            let nx = |x: i32| 2.0 * f64::from(x - full[0]) / f64::from(full[2]) - 1.0;
+            let ny = |y: i32| 2.0 * f64::from(y - full[1]) / f64::from(full[3]) - 1.0;
+            let part = sub_view(nx(shown[0]), nx(shown[0] + shown[2]), ny(shown[1]), ny(shown[1] + shown[3]));
+            let projection = crate::scene3d::mul(&part, &projection);
+            let view = frame.camera.view_matrix();
+            gl.uniform_1_i32(p.headlamp.as_ref(), i32::from(frame.headlamp));
+
+            let world = scene.world_matrices();
+            let shown_nodes = scene.shown();
+            // Opaque first, then what lets light through.
+            for pass in 0..2 {
+                if pass == 1 {
+                    gl.enable(glow::BLEND);
+                    gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                    gl.depth_mask(false);
+                }
+                for (i, node) in scene.nodes.iter().enumerate() {
+                    let (Some(m), true) = (node.mesh, shown_nodes[i]) else { continue };
+                    let (Some(mesh), Some(gpu)) = (scene.meshes.get(m), self.meshes.get(m)) else { continue };
+                    let model_view = crate::scene3d::mul(&view, &world[i]);
+                    let mvp = crate::scene3d::mul(&projection, &model_view);
+                    gl.uniform_matrix_4_f32_slice(p.mvp.as_ref(), false, &mvp);
+                    gl.uniform_matrix_4_f32_slice(p.model_view.as_ref(), false, &model_view);
+                    gl.uniform_matrix_3_f32_slice(p.normal_matrix.as_ref(), false, &normal_matrix(&model_view));
+                    gl.bind_vertex_array(Some(gpu.vao));
+                    if frame.mode != RenderMode::Wireframe {
+                        gl.uniform_1_i32(p.flat.as_ref(), 0);
+                        gl.enable(glow::POLYGON_OFFSET_FILL);
+                        gl.polygon_offset(1.0, 1.0);
+                        for part in &mesh.parts {
+                            let material = node.materials.get(part.slot as usize).or(node.materials.first()).and_then(|&k| scene.materials.get(k)).copied().unwrap_or_default();
+                            let transparent = material.opacity < 0.999;
+                            if transparent != (pass == 1) {
+                                continue;
+                            }
+                            gl.uniform_3_f32_slice(p.ambient.as_ref(), &material.ambient);
+                            gl.uniform_3_f32_slice(p.diffuse.as_ref(), &material.diffuse);
+                            gl.uniform_3_f32_slice(p.specular.as_ref(), &material.specular);
+                            gl.uniform_3_f32_slice(p.emissive.as_ref(), &material.emissive);
+                            gl.uniform_1_f32(p.opacity.as_ref(), material.opacity);
+                            gl.uniform_1_f32(p.shininess.as_ref(), (32.0 * material.reflectivity).max(1.0));
+                            gl.uniform_1_i32(p.use_colors.as_ref(), i32::from(material.vertex_colors && !mesh.colors.is_empty()));
+                            gl.draw_elements(glow::TRIANGLES, part.count as i32, glow::UNSIGNED_INT, part.start as i32 * 4);
+                        }
+                        gl.disable(glow::POLYGON_OFFSET_FILL);
+                    }
+                    if pass == 0 && frame.mode != RenderMode::Solid
+                        && let Some((edges, count)) = gpu.edges
+                    {
+                        gl.uniform_1_i32(p.flat.as_ref(), 1);
+                        gl.uniform_4_f32(p.flat_color.as_ref(), 0.0, 0.0, 0.0, 1.0);
+                        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(edges));
+                        gl.draw_elements(glow::LINES, count, glow::UNSIGNED_INT, 0);
+                        // The VAO's own index buffer back for the triangles.
+                        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, gpu.buffers.last().copied());
+                    }
+                }
+            }
+            gl.depth_mask(true);
+            gl.disable(glow::BLEND);
+            gl.bind_vertex_array(None);
+
+            // Into the window, inside egui's clip.
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
+            gl.enable(glow::SCISSOR_TEST);
+            gl.scissor(shown[0], shown[1], shown[2], shown[3]);
+            gl.blit_framebuffer(0, 0, size.0, size.1, shown[0], shown[1], shown[0] + size.0, shown[1] + size.1, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+            let error = gl.get_error();
+            if error != glow::NO_ERROR {
+                return Err(format!("OpenGL error {error:#x}"));
+            }
+            Ok(())
+        }
+    }
+}
+
+/// The inverse transpose of the upper 3 × 3 of `m`, column-major.
+fn normal_matrix(m: &Mat4) -> [f32; 9] {
+    let a = |r: usize, c: usize| f64::from(m[c * 4 + r]);
+    let det = a(0, 0) * (a(1, 1) * a(2, 2) - a(1, 2) * a(2, 1)) - a(0, 1) * (a(1, 0) * a(2, 2) - a(1, 2) * a(2, 0)) + a(0, 2) * (a(1, 0) * a(2, 1) - a(1, 1) * a(2, 0));
+    let d = if det.abs() > 1e-30 { 1.0 / det } else { 1.0 };
+    // Cofactors: the inverse transpose is the cofactor matrix over the determinant.
+    let cof = |r: usize, c: usize| {
+        let (r1, r2) = ((r + 1) % 3, (r + 2) % 3);
+        let (c1, c2) = ((c + 1) % 3, (c + 2) % 3);
+        a(r1, c1) * a(r2, c2) - a(r1, c2) * a(r2, c1)
+    };
+    let mut out = [0.0f32; 9];
+    for c in 0..3 {
+        for r in 0..3 {
+            out[c * 3 + r] = (cof(r, c) * d) as f32;
+        }
+    }
+    out
+}
+
+/// The renderer of an artwork shared by the frames that paint it.
+pub type Shared = Arc<Mutex<Renderer>>;
+
+/// An artwork whose model is shown, or being read.
+pub struct Active {
+    /// Its index in `DocState::artworks`.
+    pub index: usize,
+    pub state: State,
+    pub camera: Option<Camera>,
+    /// The camera it started with, for "Initial view".
+    pub initial: Option<Camera>,
+    pub renderer: Shared,
+    pub mode: RenderMode,
+    pub background: [f32; 3],
+    pub headlamp: bool,
+}
+
+pub enum State {
+    Loading,
+    Ready(Arc<Scene>),
+}
+
+/// The 3D views of a tab.
+#[derive(Default)]
+pub struct Models {
+    pub active: Vec<Active>,
+    /// Closed by the reader: not opened again on their own.
+    pub dismissed: std::collections::HashSet<usize>,
+    /// Could not be shown, and why.
+    pub failed: std::collections::HashMap<usize, String>,
+    /// The one the wheel zooms, clicked last.
+    pub focused: Option<usize>,
+    /// The one under the pointer in the last frame.
+    pub hovered: Option<usize>,
+}
+
+impl Models {
+    pub fn get(&self, index: usize) -> Option<&Active> {
+        self.active.iter().find(|a| a.index == index)
+    }
+
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut Active> {
+        self.active.iter_mut().find(|a| a.index == index)
+    }
+
+    /// The model the wheel zooms this frame: focused and under the pointer.
+    pub fn wheel_target(&self) -> Option<usize> {
+        self.focused.filter(|f| self.hovered == Some(*f) && self.get(*f).is_some_and(|a| matches!(a.state, State::Ready(_))))
+    }
+
+    /// Starts reading artwork `index`, as `artwork` says it is shown.
+    pub fn open(&mut self, index: usize, artwork: &crate::pdf3d::Artwork) {
+        if self.get(index).is_some() {
+            return;
+        }
+        let view = artwork.initial.as_ref();
+        self.failed.remove(&index);
+        self.dismissed.remove(&index);
+        self.active.push(Active {
+            index,
+            state: State::Loading,
+            camera: None,
+            initial: None,
+            renderer: Shared::default(),
+            mode: RenderMode::of_name(view.and_then(|v| v.render_mode.as_deref())),
+            background: view.and_then(|v| v.background).unwrap_or([1.0, 1.0, 1.0]),
+            headlamp: view.and_then(|v| v.lighting.as_deref()) == Some("Headlamp"),
+        });
+    }
+
+    /// The scene of artwork `index` arrived.
+    pub fn ready(&mut self, index: usize, artwork: &crate::pdf3d::Artwork, scene: Scene) {
+        let Some(a) = self.get_mut(index) else { return };
+        let camera = Camera::of_view(artwork.initial.as_ref(), scene.bounds());
+        a.camera = Some(camera);
+        a.initial = Some(camera);
+        a.state = State::Ready(Arc::new(scene));
+    }
+
+    pub fn fail(&mut self, index: usize, reason: String) {
+        self.active.retain(|a| a.index != index);
+        self.failed.insert(index, reason);
+    }
+
+    /// Closed by the reader.
+    pub fn close(&mut self, index: usize) {
+        self.active.retain(|a| a.index != index);
+        self.dismissed.insert(index);
+        if self.focused == Some(index) {
+            self.focused = None;
+        }
+    }
+
+    /// The camera of view `view` of the artwork, or its initial one.
+    pub fn set_view(&mut self, index: usize, view: Option<&View>) {
+        let Some(a) = self.get_mut(index) else { return };
+        let State::Ready(scene) = &a.state else { return };
+        let camera = match view {
+            Some(v) => Camera::of_view(Some(v), scene.bounds()),
+            None => match a.initial {
+                Some(c) => c,
+                None => return,
+            },
+        };
+        a.camera = Some(camera);
+        if let Some(v) = view {
+            a.mode = RenderMode::of_name(v.render_mode.as_deref());
+            if let Some(bg) = v.background {
+                a.background = bg;
+            }
+            a.headlamp = v.lighting.as_deref() == Some("Headlamp");
+        }
+    }
+}
+
+/// The egui shape that paints `scene` into `rect` (the artwork's whole
+/// rectangle on screen) when egui paints.
+pub fn paint_callback(rect: egui::Rect, renderer: Shared, scene: Arc<Scene>, frame: Frame) -> egui::Shape {
+    let callback = eframe::egui_glow::CallbackFn::new(move |info, painter| {
+        let v = info.viewport_in_pixels();
+        let c = info.clip_rect_in_pixels();
+        let full = [v.left_px, v.from_bottom_px, v.width_px, v.height_px];
+        // The part of the artwork inside the clip.
+        let x0 = v.left_px.max(c.left_px);
+        let y0 = v.from_bottom_px.max(c.from_bottom_px);
+        let x1 = (v.left_px + v.width_px).min(c.left_px + c.width_px);
+        let y1 = (v.from_bottom_px + v.height_px).min(c.from_bottom_px + c.height_px);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let shown = [x0, y0, x1 - x0, y1 - y0];
+        let mut r = renderer.lock().unwrap_or_else(|e| e.into_inner());
+        r.paint(painter.gl(), &scene, &frame, full, shown);
+    });
+    egui::Shape::Callback(egui::PaintCallback { rect, callback: Arc::new(callback) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(c2w: [f32; 12], orbit: f32, projection: Projection) -> View {
+        View { name: String::new(), internal_name: None, c2w: Some(c2w), orbit: Some(orbit), projection: Some(projection), background: None, render_mode: None, lighting: None }
+    }
+
+    #[test]
+    fn a_pdf_camera_looks_at_its_centre_of_orbit() {
+        // media9's "Front" view: at (0, -27, 0), looking along +y, z up, x to the left.
+        let v = view([-1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, -27.0, 0.0], 27.0, Projection::Perspective { fov: 30.0, binding: Binding::Min });
+        let c = Camera::of_view(Some(&v), None);
+        let close = |a: V3, b: V3| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-9);
+        assert!(close(c.target, [0.0; 3]), "{:?}", c.target);
+        assert!(close(c.eye(), [0.0, -27.0, 0.0]), "{:?}", c.eye());
+        // Screen right is the scene's +x, up its +z.
+        assert!(close(c.right, [1.0, 0.0, 0.0]), "{:?}", c.right);
+        assert!(close(c.up, [0.0, 0.0, 1.0]), "{:?}", c.up);
+        // The view matrix takes the target to straight ahead.
+        let m = c.view_matrix();
+        let p = crate::scene3d::transform_point(&m, [0.0, 0.0, 0.0]);
+        assert!(p[0].abs() < 1e-5 && p[1].abs() < 1e-5 && (p[2] + 27.0).abs() < 1e-4, "{p:?}");
+        // A point to the right of the target is to the right on screen.
+        let q = crate::scene3d::transform_point(&m, [1.0, 0.0, 0.0]);
+        assert!(q[0] > 0.9, "{q:?}");
+    }
+
+    #[test]
+    fn orthographic_scale_fits_its_inverse_across_the_bound_side() {
+        let v = view([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -10.0], 10.0, Projection::Orthographic { scale: 0.01, binding: Binding::Min });
+        let c = Camera::of_view(Some(&v), None);
+        // A view twice as wide as high: the height takes 100 units (0.01
+        // as an f32 makes it 99.99999…).
+        assert!((c.half_height(2.0) - 50.0).abs() < 1e-4);
+        // Twice as high as wide: the width does.
+        assert!((c.half_height(0.5) - 100.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn orbiting_keeps_the_distance_and_the_axes_square() {
+        let mut c = Camera::of_view(None, Some(([-1.0; 3], [1.0; 3])));
+        let d0 = dot(sub(c.eye(), c.target), sub(c.eye(), c.target)).sqrt();
+        c.orbit(0.7, -0.4);
+        c.orbit(-0.2, 1.1);
+        let d1 = dot(sub(c.eye(), c.target), sub(c.eye(), c.target)).sqrt();
+        assert!((d0 - d1).abs() < 1e-9);
+        assert!(dot(c.right, c.up).abs() < 1e-9 && dot(c.up, c.back).abs() < 1e-9 && dot(c.right, c.back).abs() < 1e-9);
+        assert!((dot(cross(c.right, c.up), c.back) - 1.0).abs() < 1e-9, "right-handed");
+    }
+
+    #[test]
+    fn a_cube_has_its_twelve_edges_and_no_diagonals() {
+        // A cube of 12 triangles, each face's two triangles sharing a diagonal.
+        let p = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]];
+        let faces = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [1, 2, 6, 5], [0, 4, 7, 3]];
+        let mut indices = Vec::new();
+        for f in faces {
+            indices.extend_from_slice(&[f[0], f[1], f[2], f[0], f[2], f[3]]);
+        }
+        let mesh = crate::scene3d::Mesh { positions: p.to_vec(), normals: vec![[0.0; 3]; 8], colors: vec![], indices, parts: vec![] };
+        assert_eq!(feature_edges(&mesh, 45.0).len(), 24);
+    }
+
+    #[test]
+    fn a_sub_view_takes_its_part_to_the_whole() {
+        let m = sub_view(0.0, 1.0, -1.0, 0.0);
+        let a = crate::scene3d::transform_point(&m, [0.0, -1.0, 0.0]);
+        let b = crate::scene3d::transform_point(&m, [1.0, 0.0, 0.0]);
+        assert_eq!(a, [-1.0, -1.0, 0.0]);
+        assert_eq!(b, [1.0, 1.0, 0.0]);
+    }
+}
