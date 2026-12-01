@@ -1,6 +1,7 @@
 //! The Licenses window (from About): the program's own licence, PDFium's
-//! and those of the libraries built into it, and the notices of the Rust
-//! crates and fonts compiled into the exe. The texts are embedded, so the
+//! and those of the libraries built into it, that of the code ported from
+//! Caly.Rendering.Scene3D and prc-rs (sections of THIRD_PARTY_LICENSES.md),
+//! and the notices of the Rust crates and fonts compiled into the exe. The texts are embedded, so the
 //! exe carries them wherever it goes; the installer and the portable
 //! archive ship them as files too. Long lines are wrapped at words to the
 //! text's width beforehand ([`wrap`]): the lines are shown with
@@ -30,27 +31,41 @@ enum Part {
     #[default]
     Program,
     Pdfium,
+    /// The code ported from Caly.Rendering.Scene3D and prc-rs (the 3D
+    /// readers): not a crate, so not in the notices of Cargo.lock.
+    Ported,
     Crates,
 }
 
 impl Part {
-    const ALL: [Part; 3] = [Part::Program, Part::Pdfium, Part::Crates];
+    const ALL: [Part; 4] = [Part::Program, Part::Pdfium, Part::Ported, Part::Crates];
 
     fn title(self) -> &'static str {
         match self {
             Part::Program => "MetalPDF: MIT",
             Part::Pdfium => "PDFium: BSD",
+            Part::Ported => "Caly, prc-rs: MIT",
             Part::Crates => tr!("Libraries and fonts", "Библиотеки и шрифты"),
         }
     }
 
-    fn texts(self) -> &'static [&'static str] {
+    fn texts(self) -> Vec<&'static str> {
         match self {
-            Part::Program => &[METALPDF],
-            Part::Pdfium => &[THIRD_PARTY, PDFIUM],
-            Part::Crates => &[NOTICES],
+            Part::Program => vec![METALPDF],
+            Part::Pdfium => vec![section(THIRD_PARTY, "## PDFium"), PDFIUM],
+            Part::Ported => vec![section(THIRD_PARTY, "## Caly.Rendering.Scene3D")],
+            Part::Crates => vec![NOTICES],
         }
     }
+}
+
+/// The section of a Markdown text from the heading that starts with
+/// `heading` to the next `## `; empty when there is none.
+fn section(text: &'static str, heading: &str) -> &'static str {
+    let Some(start) = text.find(heading) else { return "" };
+    let rest = &text[start..];
+    let end = rest[heading.len()..].find("\n## ").map_or(rest.len(), |i| i + heading.len());
+    rest[..end].trim_end()
 }
 
 #[derive(Default)]
@@ -95,8 +110,8 @@ impl LicensesView {
             list_ui.add_space(12.0);
             list_ui.label(
                 RichText::new(tr!(
-                    "MetalPDF's own code is under the MIT License. It is distributed together with PDFium, the PDF engine of Chromium, under the BSD 3-Clause License.",
-                    "Собственный код MetalPDF — под лицензией MIT. Программа распространяется вместе с PDFium, движком PDF из Chromium, под лицензией BSD 3-Clause."
+                    "MetalPDF's own code is under the MIT License. It is distributed together with PDFium, the PDF engine of Chromium, under the BSD 3-Clause License. The readers of 3D models are ported from Caly.Rendering.Scene3D and prc-rs, under the MIT License.",
+                    "Собственный код MetalPDF — под лицензией MIT. Программа распространяется вместе с PDFium, движком PDF из Chromium, под лицензией BSD 3-Clause. Чтение 3D-моделей перенесено из Caly.Rendering.Scene3D и prc-rs, под лицензией MIT."
                 ))
                 .size(12.0)
                 .weak(),
@@ -138,7 +153,7 @@ impl LicensesView {
 
     fn split(&mut self) {
         self.lines.clear();
-        for (i, text) in self.part.texts().iter().enumerate() {
+        for (i, text) in self.part.texts().into_iter().enumerate() {
             if i > 0 {
                 self.lines.extend([Cow::Borrowed(""), Cow::Borrowed("")]);
             }
@@ -243,5 +258,11 @@ mod tests {
         assert!(METALPDF.contains("MIT License"));
         assert!(PDFIUM.contains("Redistribution and use in source and binary forms"));
         assert!(NOTICES.contains("egui") && NOTICES.contains("OFL"));
+        // Each part has its own section of THIRD_PARTY_LICENSES.md, and only it.
+        let pdfium = section(THIRD_PARTY, "## PDFium");
+        assert!(pdfium.contains("bblanchon") && !pdfium.contains("Caly"));
+        let ported = section(THIRD_PARTY, "## Caly.Rendering.Scene3D");
+        assert!(ported.contains("Copyright (c) 2026 BobLd") && ported.contains("Kristóf Ralovich") && ported.contains("THE SOFTWARE IS PROVIDED \"AS IS\""));
+        assert!(!ported.contains("## egui"));
     }
 }

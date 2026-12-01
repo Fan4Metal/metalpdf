@@ -371,9 +371,9 @@ The workflow stops if the tag does not match the version in `Cargo.toml`.
 - [rfd](https://github.com/PolyMeilex/rfd): the file dialogs;
 - [serde](https://serde.rs): the settings;
 - [png](https://github.com/image-rs/image-png): the PNG pictures put in place of images;
-- [Caly.Rendering.Scene3D](https://github.com/CalyPdf/Caly.Rendering.Scene3D) and [prc-rs](https://github.com/ralovich/prc-rs): the reader of PRC 3D models, ported to Rust;
+- [Caly.Rendering.Scene3D](https://github.com/CalyPdf/Caly.Rendering.Scene3D) and [prc-rs](https://github.com/ralovich/prc-rs): the readers of PRC and U3D 3D models, ported to Rust;
 - [Inno Setup](https://jrsoftware.org/isinfo.php): the installer.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). PDFium and the libraries built into `pdfium.dll` are under the BSD 3-Clause and other permissive licenses, the Rust crates and fonts compiled into `metalpdf.exe` under permissive licenses as well: see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), [licenses/PDFium-LICENSE.txt](licenses/PDFium-LICENSE.txt) and [licenses/THIRD_PARTY_NOTICES.txt](licenses/THIRD_PARTY_NOTICES.txt). The program shows all of these texts in its About window (**Licenses…**), and the installer and the portable archive include them as files.
+MIT, see [LICENSE](LICENSE). PDFium and the libraries built into `pdfium.dll` are under the BSD 3-Clause and other permissive licenses, the Rust crates and fonts compiled into `metalpdf.exe` under permissive licenses as well, and the readers of 3D models ported from Caly.Rendering.Scene3D and prc-rs under the MIT License: see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), [licenses/PDFium-LICENSE.txt](licenses/PDFium-LICENSE.txt) and [licenses/THIRD_PARTY_NOTICES.txt](licenses/THIRD_PARTY_NOTICES.txt). The program shows all of these texts in its About window (**Licenses…**), and the installer and the portable archive include them as files.

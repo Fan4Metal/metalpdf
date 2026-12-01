@@ -371,9 +371,9 @@ Workflow останавливается, если тег не совпадает
 - [rfd](https://github.com/PolyMeilex/rfd): файловые диалоги;
 - [serde](https://serde.rs): настройки;
 - [png](https://github.com/image-rs/image-png): картинки PNG, которые ставятся на место изображений;
-- [Caly.Rendering.Scene3D](https://github.com/CalyPdf/Caly.Rendering.Scene3D) и [prc-rs](https://github.com/ralovich/prc-rs): чтение 3D-моделей PRC, перенесённое на Rust;
+- [Caly.Rendering.Scene3D](https://github.com/CalyPdf/Caly.Rendering.Scene3D) и [prc-rs](https://github.com/ralovich/prc-rs): чтение 3D-моделей PRC и U3D, перенесённое на Rust;
 - [Inno Setup](https://jrsoftware.org/isinfo.php): установщик.
 
 ## Лицензия
 
-MIT, см. [LICENSE](LICENSE). PDFium и библиотеки, собранные в `pdfium.dll`, распространяются под лицензией BSD 3-Clause и другими разрешительными лицензиями, крейты Rust и шрифты, скомпилированные в `metalpdf.exe`, — тоже под разрешительными лицензиями: см. [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), [licenses/PDFium-LICENSE.txt](licenses/PDFium-LICENSE.txt) и [licenses/THIRD_PARTY_NOTICES.txt](licenses/THIRD_PARTY_NOTICES.txt). Программа показывает все эти тексты в окне «О программе» (**«Лицензии…»**), а установщик и портативный архив содержат их в виде файлов.
+MIT, см. [LICENSE](LICENSE). PDFium и библиотеки, собранные в `pdfium.dll`, распространяются под лицензией BSD 3-Clause и другими разрешительными лицензиями, крейты Rust и шрифты, скомпилированные в `metalpdf.exe`, — тоже под разрешительными лицензиями, а чтение 3D-моделей, перенесённое из Caly.Rendering.Scene3D и prc-rs, — под лицензией MIT: см. [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), [licenses/PDFium-LICENSE.txt](licenses/PDFium-LICENSE.txt) и [licenses/THIRD_PARTY_NOTICES.txt](licenses/THIRD_PARTY_NOTICES.txt). Программа показывает все эти тексты в окне «О программе» (**«Лицензии…»**), а установщик и портативный архив содержат их в виде файлов.
