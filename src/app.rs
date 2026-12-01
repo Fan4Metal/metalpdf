@@ -403,6 +403,9 @@ pub struct App {
     frame: u64,
     /// The first page has been drawn (a trace mark).
     first_drawn: bool,
+    /// Documents with a page on screen: their 3D artwork is looked for
+    /// then, not beside their first render, which it delayed.
+    pages_drawn: HashSet<DocId>,
     /// `--screenshot`: the picture was asked for.
     screenshot_asked: bool,
     /// The root window moved or resized: its place is saved after a pause.
@@ -641,6 +644,7 @@ impl App {
             cloak,
             frame: 0,
             first_drawn: false,
+            pages_drawn: HashSet::new(),
             screenshot_asked: false,
             window_changed_at: None,
             last_geometry: None,
@@ -880,13 +884,14 @@ impl App {
         }
     }
 
-    /// Look for the 3D artwork of every document that opened since the
-    /// last frame, each on a thread of its own: reading the page tree of a
-    /// large file takes a while, and PDFium is not involved.
+    /// Look for the 3D artwork of every document that opened and has a
+    /// page on screen, each on a thread of its own: reading the page tree
+    /// of a large file takes a while (25 ms for a book of 800 pages), and
+    /// beside the first render it put off the first page by as much.
     fn find_artworks(&mut self, ctx: &egui::Context) {
         let send = &self.artwork_news.0;
         for tab in self.windows.iter_mut().flat_map(|w| w.tabs.iter_mut()) {
-            if !tab.doc.ready() || tab.doc.artworks_asked {
+            if !tab.doc.ready() || tab.doc.artworks_asked || !self.pages_drawn.contains(&tab.doc.id) {
                 continue;
             }
             tab.doc.artworks_asked = true;
@@ -1512,6 +1517,7 @@ impl App {
                     self.textures.pool(key.kind).insert(key, texture, bytes, self.frame);
                     if key.kind.is_large() {
                         full_done = true;
+                        self.pages_drawn.insert(key.doc);
                         if !self.first_drawn {
                             self.first_drawn = true;
                             log::debug!("first page uploaded at {:.0} ms", crate::since_start().as_secs_f64() * 1e3);

@@ -528,6 +528,44 @@ mod tests {
         }
     }
 
+    /// How long `find` takes on every PDF under `METALPDF_FIND_DIR` (it
+    /// runs beside the first render of every document opened), slowest
+    /// last.
+    #[test]
+    #[ignore]
+    fn finding_takes_this_long() {
+        let Ok(dir) = std::env::var("METALPDF_FIND_DIR") else { return };
+        let mut files = Vec::new();
+        let mut dirs = vec![std::path::PathBuf::from(dir)];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf")) {
+                    files.push(p);
+                }
+            }
+        }
+        let mut times = Vec::new();
+        for p in files {
+            let started = std::time::Instant::now();
+            let found = find(&p);
+            let ms = started.elapsed().as_secs_f64() * 1e3;
+            let what = match &found {
+                Ok(f) => format!("{} found", f.len()),
+                Err(e) => format!("{e}"),
+            };
+            times.push((ms, std::fs::metadata(&p).map_or(0, |m| m.len()), p.file_name().unwrap().to_string_lossy().into_owned(), what));
+        }
+        times.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (ms, size, name, what) in &times {
+            eprintln!("{ms:8.1} ms {:7} KB  {name}: {what}", size / 1024);
+        }
+        let total: f64 = times.iter().map(|t| t.0).sum();
+        eprintln!("{} files, {total:.0} ms in all", times.len());
+    }
+
     /// The 3D artwork of the files in `METALPDF_3D_FILES` (`;` between
     /// them): what is found, and whether each model becomes a scene.
     #[test]
