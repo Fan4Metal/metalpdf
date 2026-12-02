@@ -72,7 +72,7 @@
 
     "PRC_TYPE_ASM_FileStructureTree": [ "parts", "products", "internal_data" ],
     "PRC_TYPE_ASM_FileStructure": [ "index_product_occurrence" ],
-    "PRC_TYPE_ASM_ProductOccurrence": [ "base", "references_product_occurrence", "product_behavior", "product_information", "location", "entity_reference" ],
+    "PRC_TYPE_ASM_ProductOccurrence": [ "base", "references_product_occurrence", "product_behavior", "product_information", "location", "entity_reference", "markups" ],
     "PRC_TYPE_MISC_EntityReference": [ "content_entity_reference" ],
     "ContentEntityReference": [ "base", "index_of_local_coordinate_system", "flag", "reference_data" ],
     "ReferenceData": [ "data" ],
@@ -82,7 +82,10 @@
     "ReferencesOfProductOccurrence": [ "*" ],
     "FileIdentifier": [ "*" ],
     "ProductInformation": [ "*" ],
-    "PRC_TYPE_ASM_PartDefinition": [ "base", "representation_items" ],
+    "PRC_TYPE_ASM_PartDefinition": [ "base", "representation_items", "markups" ],
+    // The markups of an occurrence or part (notes, dimensions): the entities each draws with are a tessellation of their own kind.
+    "MarkupData": [ "markups" ],
+    "PRC_TYPE_MKP_Markup": [ "base", "biased_index_tessellation" ],
     "PRC_TYPE_RI_RepresentationItem": [ "data" ],
     "PRC_TYPE_RI_BrepModel": [ "item_content", "exact_geometry", "index_topological_context", "index_body" ],
     "PRC_TYPE_RI_PolyBrepModel": [ "item_content" ],
@@ -162,14 +165,15 @@
     "PRC_TYPE_TESS_Face": [
       "line_attributes", "start_of_wire_data", "sizes_wire", "used_entities_flag", "start_triangulated", "triangulateddata",
       "number_of_textured_coordinate_indices", "vertex_color_data", "behavior"
-    ]
+    ],
+    "PRC_TYPE_TESS_Markup": [ "tessellation_coordinates", "code_numbers", "text_strings" ]
   },
 
   // Kept structures that are small values: kept in place, with a default when the file leaves them out.
   "valueTypes": [
     "Name", "ContentPRCBase", "ContentPRCRefBase", "PRC_TYPE_ROOT_PRCBaseWithGraphics", "GraphicsContent",
     "ProductOccurrenceReference", "UniqueId", "RgbColor", "Vector3D", "Vector2D", "FileIdentifier", "ProductInformation",
-    "RepresentationItemContent",
+    "RepresentationItemContent", "MarkupData",
     "ControlPointsNurbsCrv", "ControlPointsNurbsSurf3", "ControlPointsNurbsSurf4", "Interval", "CoedgeInLoop", "FacesInShell", "CompositeSubCurve", "CrossingPointsCrvIntersection",
     "ElementInformation", "ElementGraphicsBehavior"
   ],

@@ -8,12 +8,13 @@
 //! PDF cameras (`C2W`) look along their +Z with +Y up and, as files are
 //! written, +X to the viewer's left; the orbit's centre is `CO` along +Z.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use glow::HasContext;
 
 use crate::pdf3d::{Binding, Projection, View};
-use crate::scene3d::{Mat4, Scene};
+use crate::scene3d::{Mat4, NodeLook, Scene};
 
 pub type V3 = [f64; 3];
 
@@ -478,6 +479,8 @@ struct GpuMesh {
     vao: glow::VertexArray,
     buffers: Vec<glow::Buffer>,
     edges: Option<(glow::Buffer, i32)>,
+    /// The mesh's own lines (a markup's).
+    lines: Option<(glow::Buffer, i32)>,
 }
 
 struct Target {
@@ -527,7 +530,7 @@ impl Drop for Renderer {
         for m in self.meshes.drain(..) {
             garbage.push(Garbage::VertexArray(m.vao));
             garbage.extend(m.buffers.into_iter().map(Garbage::Buffer));
-            if let Some((b, _)) = m.edges {
+            for (b, _) in m.edges.into_iter().chain(m.lines) {
                 garbage.push(Garbage::Buffer(b));
             }
         }
@@ -700,19 +703,22 @@ impl Renderer {
                 gl.bind_vertex_array(None);
                 gl.bind_buffer(glow::ARRAY_BUFFER, None);
                 gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
-                // The outline's edges, an index buffer of its own.
-                let edges = feature_edges(mesh, 45.0);
-                let edges = if edges.is_empty() {
-                    None
-                } else {
+                // The outline's edges and the mesh's own lines, index
+                // buffers of their own.
+                let index_buffer = |gl: &glow::Context, list: &[u32]| -> Result<Option<(glow::Buffer, i32)>, String> {
+                    if list.is_empty() {
+                        return Ok(None);
+                    }
                     let b = gl.create_buffer()?;
                     gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(b));
-                    let bytes: Vec<u8> = edges.iter().flat_map(|i| i.to_le_bytes()).collect();
+                    let bytes: Vec<u8> = list.iter().flat_map(|i| i.to_le_bytes()).collect();
                     gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &bytes, glow::STATIC_DRAW);
                     gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
-                    Some((b, edges.len() as i32))
+                    Ok(Some((b, list.len() as i32)))
                 };
-                out.push(GpuMesh { vao, buffers, edges });
+                let edges = if mesh.overlay { None } else { index_buffer(gl, &feature_edges(mesh, 45.0))? };
+                let lines = index_buffer(gl, &mesh.lines)?;
+                out.push(GpuMesh { vao, buffers, edges, lines });
             }
         }
         Ok(out)
@@ -753,15 +759,15 @@ impl Renderer {
         }
     }
 
-    /// Draws `scene` as `frame` says into the part `shown` of the
-    /// artwork's rectangle `full` (both in window pixels from the bottom
-    /// left: x, y, width, height), then into the window.
-    pub fn paint(&mut self, gl: &glow::Context, scene: &Scene, frame: &Frame, full: [i32; 4], shown: [i32; 4]) {
+    /// Draws `scene` as `frame` says, its nodes as `look`, into the part
+    /// `shown` of the artwork's rectangle `full` (both in window pixels
+    /// from the bottom left: x, y, width, height), then into the window.
+    pub fn paint(&mut self, gl: &glow::Context, scene: &Scene, look: &NodeLook, frame: &Frame, full: [i32; 4], shown: [i32; 4]) {
         if self.failed.is_some() || shown[2] <= 0 || shown[3] <= 0 || full[2] <= 0 || full[3] <= 0 {
             return;
         }
         delete_garbage(gl);
-        if let Err(e) = unsafe { self.paint_inner(gl, scene, frame, full, shown) } {
+        if let Err(e) = unsafe { self.paint_inner(gl, scene, look, frame, full, shown) } {
             log::warn!("3D view: {e}");
             self.failed = Some(e);
         }
@@ -775,7 +781,7 @@ impl Renderer {
         }
     }
 
-    unsafe fn paint_inner(&mut self, gl: &glow::Context, scene: &Scene, frame: &Frame, full: [i32; 4], shown: [i32; 4]) -> Result<(), String> {
+    unsafe fn paint_inner(&mut self, gl: &glow::Context, scene: &Scene, look: &NodeLook, frame: &Frame, full: [i32; 4], shown: [i32; 4]) -> Result<(), String> {
         unsafe {
             if self.program.is_none() {
                 self.program = Some(Self::compile(gl)?);
@@ -800,7 +806,7 @@ impl Renderer {
 
             // The projection of the whole artwork, then the part shown.
             let aspect = f64::from(full[2]) / f64::from(full[3]);
-            let (center, radius) = match scene.bounds() {
+            let (center, radius) = match scene.bounds_with(&look.visible) {
                 Some((lo, hi)) => {
                     let c = [f64::from(lo[0] + hi[0]) / 2.0, f64::from(lo[1] + hi[1]) / 2.0, f64::from(lo[2] + hi[2]) / 2.0];
                     let d = [f64::from(hi[0] - lo[0]), f64::from(hi[1] - lo[1]), f64::from(hi[2] - lo[2])];
@@ -826,8 +832,10 @@ impl Renderer {
             gl.uniform_3_f32_slice(p.light_color.as_ref(), &colors);
             gl.uniform_1_f32(p.ambient_share.as_ref(), ambient_share);
             let illustration = frame.mode == RenderMode::Illustration;
-            gl.uniform_1_i32(p.unlit.as_ref(), i32::from(illustration || frame.lighting == Lighting::Off));
-            gl.uniform_1_f32(p.whiten.as_ref(), if illustration { 0.75 } else { 0.0 });
+            let unlit = i32::from(illustration || frame.lighting == Lighting::Off);
+            let whiten = if illustration { 0.75 } else { 0.0 };
+            gl.uniform_1_i32(p.unlit.as_ref(), unlit);
+            gl.uniform_1_f32(p.whiten.as_ref(), whiten);
             // The surfaces' share of light let through, the outline's colour
             // against the background.
             let see_through = if frame.mode == RenderMode::Transparent { 0.35 } else { 1.0 };
@@ -835,7 +843,7 @@ impl Renderer {
             let edge = if dark_background { 0.85 } else { 0.0 };
 
             let world = scene.world_matrices();
-            let shown_nodes = scene.shown();
+            let shown_nodes = scene.shown_with(&look.visible);
             // Opaque first, then what lets light through.
             for pass in 0..2 {
                 if pass == 1 {
@@ -852,13 +860,39 @@ impl Renderer {
                     gl.uniform_matrix_4_f32_slice(p.model_view.as_ref(), false, &model_view);
                     gl.uniform_matrix_3_f32_slice(p.normal_matrix.as_ref(), false, &normal_matrix(&model_view));
                     gl.bind_vertex_array(Some(gpu.vao));
+                    let node_opacity = look.opacity.get(i).copied().unwrap_or(1.0);
+                    if mesh.overlay {
+                        // A markup: its own colours, unlit, in every mode,
+                        // in front of the surfaces it lies on.
+                        if (node_opacity < 0.999) != (pass == 1) {
+                            continue;
+                        }
+                        gl.uniform_1_i32(p.flat.as_ref(), 0);
+                        gl.uniform_1_i32(p.unlit.as_ref(), 1);
+                        gl.uniform_1_f32(p.whiten.as_ref(), 0.0);
+                        gl.uniform_3_f32_slice(p.diffuse.as_ref(), &[0.0; 3]);
+                        gl.uniform_3_f32_slice(p.emissive.as_ref(), &[0.0; 3]);
+                        gl.uniform_1_f32(p.opacity.as_ref(), node_opacity);
+                        gl.uniform_1_i32(p.use_colors.as_ref(), i32::from(!mesh.colors.is_empty()));
+                        for part in &mesh.parts {
+                            gl.draw_elements(glow::TRIANGLES, part.count as i32, glow::UNSIGNED_INT, part.start as i32 * 4);
+                        }
+                        if let Some((lines, count)) = gpu.lines {
+                            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(lines));
+                            gl.draw_elements(glow::LINES, count, glow::UNSIGNED_INT, 0);
+                            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, gpu.buffers.last().copied());
+                        }
+                        gl.uniform_1_i32(p.unlit.as_ref(), unlit);
+                        gl.uniform_1_f32(p.whiten.as_ref(), whiten);
+                        continue;
+                    }
                     if frame.mode != RenderMode::Wireframe {
                         gl.uniform_1_i32(p.flat.as_ref(), 0);
                         gl.enable(glow::POLYGON_OFFSET_FILL);
                         gl.polygon_offset(1.0, 1.0);
                         for part in &mesh.parts {
                             let material = node.materials.get(part.slot as usize).or(node.materials.first()).and_then(|&k| scene.materials.get(k)).copied().unwrap_or_default();
-                            let opacity = material.opacity * see_through;
+                            let opacity = material.opacity * see_through * node_opacity;
                             let transparent = opacity < 0.999;
                             if transparent != (pass == 1) {
                                 continue;
@@ -944,6 +978,10 @@ pub struct Active {
     /// Mode, background and lights of the initial view, for "Initial
     /// view" (the panel's choices are put back too).
     pub initial_look: (RenderMode, [f32; 3], Lighting),
+    /// What the views chosen made of the nodes (shown, opacity), and what
+    /// the initial view makes of them.
+    pub nodes: Arc<NodeLook>,
+    pub initial_nodes: Arc<NodeLook>,
 }
 
 impl Active {
@@ -1012,15 +1050,23 @@ impl Models {
             background: look.1,
             lighting: look.2,
             initial_look: look,
+            nodes: Arc::default(),
+            initial_nodes: Arc::default(),
         });
     }
 
     /// The scene of artwork `index` arrived.
     pub fn ready(&mut self, index: usize, artwork: &crate::pdf3d::Artwork, scene: Scene) {
         let Some(a) = self.get_mut(index) else { return };
-        let camera = Camera::of_view(artwork.initial.as_ref(), scene.bounds());
+        let mut nodes = scene.own_look();
+        if let Some(v) = &artwork.initial {
+            apply_nodes(&scene, &mut nodes, v);
+        }
+        let camera = Camera::of_view(artwork.initial.as_ref(), scene.bounds_with(&nodes.visible));
         a.camera = Some(camera);
         a.initial = Some(camera);
+        a.nodes = Arc::new(nodes);
+        a.initial_nodes = a.nodes.clone();
         a.state = State::Ready(Arc::new(scene));
     }
 
@@ -1042,14 +1088,23 @@ impl Models {
     pub fn set_view(&mut self, index: usize, view: Option<&View>) {
         let Some(a) = self.get_mut(index) else { return };
         let State::Ready(scene) = &a.state else { return };
+        let nodes = match view {
+            Some(v) => {
+                let mut nodes = (*a.nodes).clone();
+                apply_nodes(scene, &mut nodes, v);
+                Arc::new(nodes)
+            }
+            None => a.initial_nodes.clone(),
+        };
         let camera = match view {
-            Some(v) => Camera::of_view(Some(v), scene.bounds()),
+            Some(v) => Camera::of_view(Some(v), scene.bounds_with(&nodes.visible)),
             None => match a.initial {
                 Some(c) => c,
                 None => return,
             },
         };
         a.camera = Some(camera);
+        a.nodes = nodes;
         match view {
             Some(v) => {
                 a.mode = RenderMode::of_name(v.render_mode.as_deref());
@@ -1063,9 +1118,63 @@ impl Models {
     }
 }
 
+/// What `view` says of the nodes of `scene`, applied to `look`: when it
+/// says so, the nodes are put back as the scene has them first. A node is
+/// found by the identifier after the last dot of its name when the scene
+/// has a node with it (a viewer may make up the text before it for a node
+/// the file leaves unnamed), else by its whole name; a viewer's own folder
+/// under an occurrence ("Gear.3D PMI.<the occurrence's identifier>") has
+/// the occurrence's name and a part of its own before the identifier, and
+/// is not the occurrence. After Caly.Rendering.Scene3D's
+/// `PrcNodeNames.Resolve` (MIT).
+pub fn apply_nodes(scene: &Scene, look: &mut NodeLook, view: &View) {
+    if view.reset_nodes || look.visible.len() != scene.nodes.len() {
+        *look = scene.own_look();
+    }
+    if view.nodes.is_empty() {
+        return;
+    }
+    let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut by_identifier: HashMap<&str, &str> = HashMap::new();
+    for (i, n) in scene.nodes.iter().enumerate() {
+        by_name.entry(n.name.as_str()).or_default().push(i);
+        if let Some(id) = identifier_of(&n.name) {
+            by_identifier.entry(id).or_insert(n.name.as_str());
+        }
+    }
+    for node in &view.nodes {
+        let mut name = node.name.as_str();
+        if let Some(id) = identifier_of(name)
+            && let Some(&of_scene) = by_identifier.get(id)
+        {
+            let text = &name[..name.len() - id.len() - 1];
+            let scene_text = &of_scene[..of_scene.len() - id.len() - 1];
+            if text.len() > scene_text.len() && text.starts_with(scene_text) && text.as_bytes()[scene_text.len()] == b'.' {
+                continue;
+            }
+            name = of_scene;
+        }
+        for &i in by_name.get(name).map_or(&[][..], Vec::as_slice) {
+            if let Some(v) = node.visible {
+                look.visible[i] = v;
+            }
+            if let Some(o) = node.opacity {
+                look.opacity[i] = o;
+            }
+        }
+    }
+}
+
+/// The identifier of a node's name: what follows its last dot, when it is
+/// an even number of lowercase hexadecimal digits.
+fn identifier_of(name: &str) -> Option<&str> {
+    let (_, id) = name.rsplit_once('.')?;
+    (id.len() >= 2 && id.len() % 2 == 0 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))).then_some(id)
+}
+
 /// The egui shape that paints `scene` into `rect` (the artwork's whole
 /// rectangle on screen) when egui paints.
-pub fn paint_callback(rect: egui::Rect, renderer: Shared, scene: Arc<Scene>, frame: Frame) -> egui::Shape {
+pub fn paint_callback(rect: egui::Rect, renderer: Shared, scene: Arc<Scene>, look: Arc<NodeLook>, frame: Frame) -> egui::Shape {
     let callback = eframe::egui_glow::CallbackFn::new(move |info, painter| {
         let v = info.viewport_in_pixels();
         let c = info.clip_rect_in_pixels();
@@ -1080,7 +1189,7 @@ pub fn paint_callback(rect: egui::Rect, renderer: Shared, scene: Arc<Scene>, fra
         }
         let shown = [x0, y0, x1 - x0, y1 - y0];
         let mut r = renderer.lock().unwrap_or_else(|e| e.into_inner());
-        r.paint(painter.gl(), &scene, &frame, full, shown);
+        r.paint(painter.gl(), &scene, &look, &frame, full, shown);
     });
     egui::Shape::Callback(egui::PaintCallback { rect, callback: Arc::new(callback) })
 }
@@ -1090,7 +1199,7 @@ mod tests {
     use super::*;
 
     fn view(c2w: [f32; 12], orbit: f32, projection: Projection) -> View {
-        View { name: String::new(), internal_name: None, c2w: Some(c2w), orbit: Some(orbit), projection: Some(projection), background: None, render_mode: None, lighting: None }
+        View { name: String::new(), internal_name: None, c2w: Some(c2w), orbit: Some(orbit), projection: Some(projection), background: None, render_mode: None, lighting: None, nodes: Vec::new(), reset_nodes: false }
     }
 
     #[test]
@@ -1159,7 +1268,7 @@ mod tests {
         for f in faces {
             indices.extend_from_slice(&[f[0], f[1], f[2], f[0], f[2], f[3]]);
         }
-        let mesh = crate::scene3d::Mesh { positions: p.to_vec(), normals: vec![[0.0; 3]; 8], colors: vec![], indices, parts: vec![] };
+        let mesh = crate::scene3d::Mesh { positions: p.to_vec(), normals: vec![[0.0; 3]; 8], colors: vec![], indices, ..Default::default() };
         assert_eq!(feature_edges(&mesh, 45.0).len(), 24);
     }
 
@@ -1170,5 +1279,37 @@ mod tests {
         let b = crate::scene3d::transform_point(&m, [1.0, 0.0, 0.0]);
         assert_eq!(a, [-1.0, -1.0, 0.0]);
         assert_eq!(b, [1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_view_finds_its_nodes_by_identifier_and_passes_over_folders() {
+        let node = |name: &str, parent: Option<usize>, visible: bool| crate::scene3d::Node { parent, local: crate::scene3d::IDENTITY, name: name.into(), mesh: None, materials: vec![], visible };
+        let scene = Scene {
+            nodes: vec![node("Gear.aa01", None, true), node("Dimension.1.bb02aa01", Some(0), false), node("Dimension.2.bb03aa01", Some(0), false), node("Body", Some(0), true)],
+            ..Default::default()
+        };
+        let named = |name: &str, visible: bool| crate::pdf3d::ViewNode { name: name.into(), visible: Some(visible), opacity: None };
+        let mut v = view([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], 1.0, Projection::Orthographic { scale: 1.0, binding: Binding::Min });
+        v.nodes = vec![
+            // A name the viewer made up, with the scene's identifier.
+            named("Cote.1.bb02aa01", true),
+            // A viewer's folder under the occurrence: not the occurrence.
+            named("Gear.3D PMI.aa01", false),
+            named("Body", false),
+            crate::pdf3d::ViewNode { name: "Dimension.2.bb03aa01".into(), visible: None, opacity: Some(0.5) },
+        ];
+        let mut look = scene.own_look();
+        apply_nodes(&scene, &mut look, &v);
+        assert_eq!(look.visible, vec![true, true, false, false]);
+        assert_eq!(look.opacity, vec![1.0, 1.0, 0.5, 1.0]);
+        // Without a reset the next view starts from what this one left.
+        let mut next = v.clone();
+        next.nodes = vec![named("Dimension.2.bb03aa01", true)];
+        apply_nodes(&scene, &mut look, &next);
+        assert_eq!(look.visible, vec![true, true, true, false]);
+        next.reset_nodes = true;
+        apply_nodes(&scene, &mut look, &next);
+        assert_eq!(look.visible, vec![true, false, true, true]);
+        assert_eq!(scene.shown_with(&[false, true, true, true]), vec![false; 4], "a hidden occurrence hides what is under it");
     }
 }

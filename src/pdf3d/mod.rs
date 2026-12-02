@@ -106,6 +106,23 @@ pub struct View {
     pub render_mode: Option<String>,
     /// The lighting scheme's name (`LS` `Subtype`): `Artwork`, `Headlamp`…
     pub lighting: Option<String>,
+    /// What the view says of the model's nodes (`NA`), by name.
+    pub nodes: Vec<ViewNode>,
+    /// The nodes are put back as the model has them before `nodes` is
+    /// applied (`NR`); else they stay as the view before left them.
+    pub reset_nodes: bool,
+}
+
+/// What a view says of the nodes of one name (a `3DNode` dictionary);
+/// `None` leaves that as it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewNode {
+    /// `N`: for a PRC model, `name.identifier` (`prc::scene::reference`).
+    pub name: String,
+    /// `V`.
+    pub visible: Option<bool>,
+    /// `O`, 0–1.
+    pub opacity: Option<f32>,
 }
 
 /// A 3D artwork on a page.
@@ -420,7 +437,29 @@ fn view_of(reader: &mut Reader, d: &Dict) -> Result<View, Error> {
     let subtype_name = |dict: Option<Dict>| dict.and_then(|x| x.get("Subtype").and_then(Obj::as_name).map(|n| String::from_utf8_lossy(n).into_owned()));
     let render_mode = subtype_name(sub(reader, "RM")?);
     let lighting = subtype_name(sub(reader, "LS")?);
-    Ok(View { name, internal_name, c2w, orbit, projection, background, render_mode, lighting })
+    let mut nodes = Vec::new();
+    let list = match d.get("NA") {
+        Some(a) => reader.resolve(a)?,
+        None => Obj::Null,
+    };
+    for node in list.as_array().unwrap_or(&[]) {
+        let Some(n) = reader.resolve(node)?.as_dict().cloned() else { continue };
+        let Some(name) = n.get("N").and_then(Obj::as_str).map(text_string) else { continue };
+        let visible = match n.get("V") {
+            Some(v) => match reader.resolve(v)? {
+                Obj::Bool(b) => Some(b),
+                _ => None,
+            },
+            None => None,
+        };
+        let opacity = match n.get("O") {
+            Some(o) => reader.resolve(o)?.as_f64().filter(|o| o.is_finite()).map(|o| o.clamp(0.0, 1.0) as f32),
+            None => None,
+        };
+        nodes.push(ViewNode { name, visible, opacity });
+    }
+    let reset_nodes = matches!(d.get("NR"), Some(Obj::Bool(true)));
+    Ok(View { name, internal_name, c2w, orbit, projection, background, render_mode, lighting, nodes, reset_nodes })
 }
 
 #[cfg(test)]
@@ -444,7 +483,7 @@ mod tests {
                 b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [8 0 R] >>",
                 &model,
                 b"<< /Type /3DView /XN (Front) /IN (F) /C2W [1 0 0 0 0 1 0 -1 0 0 -10 0] /CO 10 /P << /Subtype /P /FOV 30 /PS /Min >> >>",
-                b"<< /Type /3DView /XN (Iso) /C2W [1 0 0 0 1 0 0 0 1 0 0 -5] /CO 5 /P << /Subtype /O /OS 0.5 /OB /Min >> /BG << /Subtype /SC /C [1 1 1] >> /RM << /Subtype /SolidOutline >> /LS << /Subtype /Headlamp >> >>",
+                b"<< /Type /3DView /XN (Iso) /C2W [1 0 0 0 1 0 0 0 1 0 0 -5] /CO 5 /P << /Subtype /O /OS 0.5 /OB /Min >> /BG << /Subtype /SC /C [1 1 1] >> /RM << /Subtype /SolidOutline >> /LS << /Subtype /Headlamp >> /NR true /NA [<< /Type /3DNode /N (Dimension.1.87e5) /V true >> << /N (Body.02) /V false /O 0.5 >> << /V true >>] >>",
                 b"<< /Type /Annot /Subtype /3D /Rect [550 750 50 50] /NM (part) /3DD 5 0 R /3DA << /A /PO >> >>",
             ],
             1,
@@ -467,6 +506,12 @@ mod tests {
         assert_eq!(initial.background, Some([1.0, 1.0, 1.0]));
         assert_eq!(initial.render_mode.as_deref(), Some("SolidOutline"));
         assert_eq!(initial.lighting.as_deref(), Some("Headlamp"));
+        assert!(initial.reset_nodes && !a.views[0].reset_nodes);
+        assert_eq!(
+            initial.nodes,
+            vec![ViewNode { name: "Dimension.1.87e5".into(), visible: Some(true), opacity: None }, ViewNode { name: "Body.02".into(), visible: Some(false), opacity: Some(0.5) }],
+            "a node without a name is passed over"
+        );
         assert_eq!(extract_in(&mut r, a).unwrap(), b"PRC\x00\x01");
     }
 

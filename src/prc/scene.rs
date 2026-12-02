@@ -7,12 +7,17 @@
 //! may name a style, and behaviour bits say whether a father's or a son's
 //! wins. After Caly.Rendering.Scene3D's `PrcSceneBuilder` and
 //! `PrcTransforms` (MIT); what an occurrence says of the entities under it
-//! (`entity_reference`), textures and the exact geometry are not applied
-//! yet.
+//! (`entity_reference`) and textures are not applied yet.
+//!
+//! Nodes are named as PDF viewers name them, for the views of a document
+//! to show and hide them by name (`reference`); markups (notes,
+//! dimensions) are hidden nodes under their occurrence, which a view shows
+//! by naming them.
 
 use std::collections::HashMap;
 
-use super::generated::{AsmProductOccurrence, Entity, FileIdentifier, GraphMaterial, RiBrepModel, RiRepresentationItem, RepresentationItemContent, Transformation3D, UniqueId};
+use super::generated::{AsmProductOccurrence, Entity, FileIdentifier, GraphMaterial, MkpMarkup, RiBrepModel, RiRepresentationItem, RepresentationItemContent, Transformation3D, UniqueId};
+use super::types::{PRC_TYPE_ASM_ProductOccurrence, PRC_TYPE_MKP_Markup};
 use super::mesher::{self, FaceGraphics};
 use super::{Error, File, Result};
 use crate::scene3d::{IDENTITY, Mat4, Material, Node, Scene};
@@ -77,14 +82,28 @@ struct Builder<'a> {
     /// The faces of those bodies, and how many could not be cut.
     brep_counts: (usize, usize),
     brep_notes: Vec<String>,
+    /// Markups drawn, and what was left out of them.
+    markups: MarkupCounts,
 }
+
+#[derive(Default)]
+struct MarkupCounts {
+    drawn: usize,
+    failed: Vec<String>,
+    not_shown: bool,
+    missing_colors: bool,
+    missing_tessellation: bool,
+}
+
+/// Most indices of one markup's mesh.
+const MAX_MARKUP_INDICES: usize = 4_000_000;
 
 /// Most corners of one body's mesh.
 const MAX_BREP_INDICES: usize = 60_000_000;
 
 /// The scene of what `read` kept of a PRC file.
 pub fn build(file: &File) -> Result<Scene> {
-    let mut b = Builder { file, scene: Scene::default(), unit: None, materials: HashMap::new(), meshes: HashMap::new(), undecoded: Vec::new(), brep_meshes: HashMap::new(), brep_counts: (0, 0), brep_notes: Vec::new() };
+    let mut b = Builder { file, scene: Scene::default(), unit: None, materials: HashMap::new(), meshes: HashMap::new(), undecoded: Vec::new(), brep_meshes: HashMap::new(), brep_counts: (0, 0), brep_notes: Vec::new(), markups: MarkupCounts::default() };
     // Material 0: what has no style of its own.
     b.scene.materials.push(Material::default());
     let model = &file.model;
@@ -115,7 +134,51 @@ pub fn build(file: &File) -> Result<Scene> {
     }
     b.brep_notes.dedup();
     b.scene.notes.append(&mut b.brep_notes);
+    let m = &b.markups;
+    if !m.failed.is_empty() {
+        b.scene.notes.push(format!("{} markups could not be read: {}", m.failed.len(), m.failed[0]));
+    }
+    if m.missing_tessellation {
+        b.scene.notes.push("markups that name a tessellation that is not there are not shown".into());
+    }
+    if m.not_shown {
+        b.scene.notes.push("symbols, pictures and markups placed on the screen are not shown".into());
+    }
+    if m.missing_colors {
+        b.scene.notes.push("markups that name a colour that does not exist are drawn in grey".into());
+    }
     Ok(b.scene)
+}
+
+/// What an occurrence without a name is called.
+const UNNAMED_OCCURRENCE: &str = "node";
+
+/// A name and an identifier as one node name.
+fn join(name: &str, identifier: &str) -> String {
+    if identifier.is_empty() { name.to_string() } else { format!("{name}.{identifier}") }
+}
+
+/// The identifier PDF viewers give an entity in the names of nodes (the
+/// views of a document show, hide and move parts of a PRC model by names
+/// `name.identifier`): its file structure's four numbers, its type and its
+/// own identifier in the file structure, written as the format writes
+/// unsigned integers (per byte, lowest first, a set bit and the byte; then
+/// a clear bit), padded with zero bits to a whole byte, in lowercase hex.
+/// For a representation item or a markup, its occurrence's follows. Not
+/// in ISO 14739-1 or ISO 32000: read off the files by
+/// Caly.Rendering.Scene3D (`PrcNodeNames`, MIT), every one of 3,868 node
+/// names of its samples decoding this way.
+pub fn reference(structure: [u32; 4], kind: u32, id: u32) -> String {
+    let mut bits: Vec<bool> = Vec::with_capacity(6 * 37);
+    for mut value in [structure[0], structure[1], structure[2], structure[3], kind, id] {
+        while value != 0 {
+            bits.push(true);
+            bits.extend((0..8).rev().map(|i| (value >> i) & 1 != 0));
+            value >>= 8;
+        }
+        bits.push(false);
+    }
+    bits.chunks(8).map(|byte| format!("{:02x}", byte.iter().enumerate().fold(0u8, |acc, (i, &b)| acc | (u8::from(b) << (7 - i))))).collect()
 }
 
 fn is_unit(mm: f64) -> bool {
@@ -217,9 +280,16 @@ impl<'a> Builder<'a> {
             current = next;
         }
         let local = location.as_ref().map_or(IDENTITY, matrix_of);
+        // An occurrence without a name, nor a prototype with one, is "node",
+        // and its reference is then given twice.
+        let reference = reference(self.file.structures[id.structure].id, PRC_TYPE_ASM_ProductOccurrence, occurrence.base.base.unique_id);
+        let name = if name.is_empty() { join(UNNAMED_OCCURRENCE, &format!("{reference}{reference}")) } else { join(&name, &reference) };
         let node = self.add_node(Node { parent, local, name, mesh: None, materials: Vec::new(), visible: true });
 
-        // The part's items.
+        // The part's items, then its markups (a part's own notes and
+        // dimensions show wherever it is used, named with the occurrence as
+        // its items are: the landing gear's are all its part's), then the
+        // occurrence's.
         if let Some(owner) = part_owner {
             let index = self.occurrence(owner)?.references_product_occurrence.biased_index_part as usize - 1;
             let parts = &self.file.structures[owner.structure].tree.parts;
@@ -231,10 +301,12 @@ impl<'a> Builder<'a> {
                 self.apply(&mut of_part, owner.structure, g.biased_index_of_line_style, b, true);
                 let items = part.representation_items.clone();
                 for item in &items {
-                    self.add_item(item, owner.structure, node, of_part, depth + 1)?;
+                    self.add_item(item, owner.structure, node, of_part, depth + 1, &reference)?;
                 }
+                self.add_markups(&part.markups.markups, owner.structure, node, &reference);
             }
         }
+        self.add_markups(&occurrence.markups.markups, id.structure, node, &reference);
         // The sons: of several configurations the default one is shown;
         // the others, and views, are in the scene hidden.
         if let Some(sons) = sons_owner {
@@ -263,19 +335,52 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
-    fn add_item(&mut self, item: &RiRepresentationItem, structure: usize, parent: usize, appearance: Appearance, depth: usize) -> Result<()> {
+    /// The markups of an occurrence or its part: each a hidden node with
+    /// the name a view of the document gives it, which shows it (the notes
+    /// of one view of a model are not those of another).
+    fn add_markups(&mut self, markups: &[MkpMarkup], structure: usize, parent: usize, occurrence: &str) {
+        let file: &'a File = self.file;
+        let data = &file.structures[structure];
+        for markup in markups {
+            let g = &markup.base.graphics_content;
+            if u32::from(g.behavior_bit_field) & REMOVED != 0 || markup.biased_index_tessellation == 0 {
+                continue;
+            }
+            let Some(Some(Entity::TessMarkup(t))) = data.tessellation.tess.get(markup.biased_index_tessellation as usize - 1).map(|t| t.id.as_ref()) else {
+                self.markups.missing_tessellation = true;
+                continue;
+            };
+            let made = match super::markup::mesh(t, &data.globals.colors, MAX_MARKUP_INDICES) {
+                Ok(m) => m,
+                Err(e) => {
+                    self.markups.failed.push(e.to_string());
+                    continue;
+                }
+            };
+            self.markups.not_shown |= made.not_shown;
+            self.markups.missing_colors |= made.missing_colors;
+            let Some(mesh) = made.mesh else { continue };
+            self.scene.meshes.push(mesh);
+            self.markups.drawn += 1;
+            let name = join(&markup.base.base.base.entity_name.name, &format!("{}{occurrence}", reference(data.id, PRC_TYPE_MKP_Markup, markup.base.base.unique_id)));
+            self.add_node(Node { parent: Some(parent), local: IDENTITY, name, mesh: Some(self.scene.meshes.len() - 1), materials: vec![0], visible: false });
+        }
+    }
+
+    fn add_item(&mut self, item: &RiRepresentationItem, structure: usize, parent: usize, appearance: Appearance, depth: usize, occurrence: &str) -> Result<()> {
         if depth > MAX_DEPTH {
             return Err(Error::Limit("the PRC assembly is nested too deep".into()));
         }
+        let kind = item.data_type;
         match &item.data {
             Some(Entity::RiBrepModel(m)) => {
                 if m.item_content.biased_index_tessellation == 0 && m.exact_geometry {
-                    return self.add_brep(m, structure, parent, appearance);
+                    return self.add_brep(m, structure, parent, appearance, kind, occurrence);
                 }
-                self.add_content(&m.item_content, None, structure, parent, appearance, depth)
+                self.add_content(&m.item_content, None, structure, parent, appearance, depth, kind, occurrence)
             }
-            Some(Entity::RiPolyBrepModel(m)) => self.add_content(&m.item_content, None, structure, parent, appearance, depth),
-            Some(Entity::RiSet(s)) => self.add_content(&s.item_content, Some(&s.representation_items), structure, parent, appearance, depth),
+            Some(Entity::RiPolyBrepModel(m)) => self.add_content(&m.item_content, None, structure, parent, appearance, depth, kind, occurrence),
+            Some(Entity::RiSet(s)) => self.add_content(&s.item_content, Some(&s.representation_items), structure, parent, appearance, depth, kind, occurrence),
             // Curves, wires, points, planes, coordinate systems: not drawn.
             _ => Ok(()),
         }
@@ -284,7 +389,7 @@ impl<'a> Builder<'a> {
     /// A solid with no tessellation, drawn from the exact geometry of its
     /// body; slot 0 is for the faces without a style of their own, a face's
     /// style is applied over the item's as a tessellation's is.
-    fn add_brep(&mut self, solid: &RiBrepModel, structure: usize, parent: usize, mut appearance: Appearance) -> Result<()> {
+    fn add_brep(&mut self, solid: &RiBrepModel, structure: usize, parent: usize, mut appearance: Appearance, kind: u32, occurrence: &str) -> Result<()> {
         let content = &solid.item_content;
         let g = &content.base.graphics_content;
         let behavior = u32::from(g.behavior_bit_field);
@@ -293,7 +398,7 @@ impl<'a> Builder<'a> {
         }
         self.apply(&mut appearance, structure, g.biased_index_of_line_style, behavior, true);
         let local = self.placement(structure, content.biased_index_local_coordinate_system);
-        let name = content.base.base.base.entity_name.name.clone();
+        let name = self.item_name(content, structure, kind, occurrence);
         let visible = appearance.shown && !appearance.withheld;
         let key = (structure, solid.index_topological_context, solid.index_body);
         if !self.brep_meshes.contains_key(&key) {
@@ -347,7 +452,14 @@ impl<'a> Builder<'a> {
         Some((self.scene.meshes.len() - 1, made.slots))
     }
 
-    fn add_content(&mut self, content: &RepresentationItemContent, members: Option<&Vec<RiRepresentationItem>>, structure: usize, parent: usize, mut appearance: Appearance, depth: usize) -> Result<()> {
+    /// An item is named with its occurrence's reference after its own.
+    fn item_name(&self, content: &RepresentationItemContent, structure: usize, kind: u32, occurrence: &str) -> String {
+        let own = reference(self.file.structures[structure].id, kind, content.base.base.unique_id);
+        join(&content.base.base.base.entity_name.name, &format!("{own}{occurrence}"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_content(&mut self, content: &RepresentationItemContent, members: Option<&Vec<RiRepresentationItem>>, structure: usize, parent: usize, mut appearance: Appearance, depth: usize, kind: u32, occurrence: &str) -> Result<()> {
         let g = &content.base.graphics_content;
         let behavior = u32::from(g.behavior_bit_field);
         if behavior & REMOVED != 0 {
@@ -355,11 +467,11 @@ impl<'a> Builder<'a> {
         }
         self.apply(&mut appearance, structure, g.biased_index_of_line_style, behavior, true);
         let local = self.placement(structure, content.biased_index_local_coordinate_system);
-        let name = content.base.base.base.entity_name.name.clone();
+        let name = self.item_name(content, structure, kind, occurrence);
         if let Some(members) = members {
             let node = self.add_node(Node { parent: Some(parent), local, name, mesh: None, materials: Vec::new(), visible: true });
             for m in members {
-                self.add_item(m, structure, node, appearance, depth + 1)?;
+                self.add_item(m, structure, node, appearance, depth + 1, occurrence)?;
             }
             return Ok(());
         }
@@ -621,4 +733,20 @@ fn cartesian(t: &Transformation3D) -> Mat4 {
     }
     let o = if behavior & TRANSLATE != 0 { v(&t.translation) } else { [0.0; 3] };
     [x[0], x[1], x[2], 0.0, y[0], y[1], y[2], 0.0, z[0], z[1], z[2], 0.0, o[0], o[1], o[2], 1.0]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reference_is_written_as_the_format_writes_integers() {
+        // Six zero integers: six clear bits.
+        assert_eq!(reference([0; 4], 0, 0), "00");
+        // Four clear bits, a set bit and the byte 1, a clear bit; then 0.
+        assert_eq!(reference([0; 4], 1, 0), "0808");
+        // Five zeros, then 0x1234: 0x34 first, then 0x12.
+        let bits: String = reference([0; 4], 0, 0x1234).chars().map(|c| format!("{:04b}", c.to_digit(16).unwrap())).collect();
+        assert_eq!(bits, concat!("00000", "1", "00110100", "1", "00010010", "0"));
+    }
 }

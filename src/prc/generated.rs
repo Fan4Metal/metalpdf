@@ -42,6 +42,7 @@ pub enum Entity {
     SurfTorus(Box<SurfTorus>),
     Tess3d(Box<Tess3d>),
     Tess3dCompressed(Box<Tess3dCompressed>),
+    TessMarkup(Box<TessMarkup>),
     TopoBrepData(Box<TopoBrepData>),
     TopoBrepDataCompress(Box<TopoBrepDataCompress>),
     TopoCoEdge(Box<TopoCoEdge>),
@@ -365,6 +366,17 @@ pub struct ContentBaseTessData {
     pub coordinates: Vec<f64>,
 }
 
+/// What is kept of `PRC_TYPE_TESS_Markup`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TessMarkup {
+    /// `tessellation_coordinates`.
+    pub tessellation_coordinates: ContentBaseTessData,
+    /// `code_numbers`.
+    pub code_numbers: Vec<u32>,
+    /// `text_strings`.
+    pub text_strings: Vec<String>,
+}
+
 /// What is kept of `GraphicsContent`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GraphicsContent {
@@ -552,6 +564,22 @@ pub struct ContentEntityReference {
     pub reference_data: Option<Box<ReferenceData>>,
 }
 
+/// What is kept of `PRC_TYPE_MKP_Markup`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MkpMarkup {
+    /// `base`.
+    pub base: RootPRCBaseWithGraphics,
+    /// `biased_index_tessellation`.
+    pub biased_index_tessellation: u32,
+}
+
+/// What is kept of `MarkupData`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MarkupData {
+    /// `markups`.
+    pub markups: Vec<MkpMarkup>,
+}
+
 /// What is kept of `Domain`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Domain {
@@ -590,6 +618,8 @@ pub struct AsmPartDefinition {
     pub base: RootPRCBaseWithGraphics,
     /// `representation_items`.
     pub representation_items: Vec<RiRepresentationItem>,
+    /// `markups`.
+    pub markups: MarkupData,
 }
 
 /// What is kept of `FileIdentifier`.
@@ -650,6 +680,8 @@ pub struct AsmProductOccurrence {
     pub location_type: u32,
     /// `entity_reference`.
     pub entity_reference: Vec<MiscEntityReference>,
+    /// `markups`.
+    pub markups: MarkupData,
 }
 
 /// What is kept of `PRC_TYPE_ASM_FileStructure`.
@@ -721,7 +753,7 @@ pub struct Tess3d {
 /// What is kept of `PRC_TYPE_TESS`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tess {
-    /// `id`: one of `Tess3d`, `Tess3dCompressed`, by `id_type`; `None` for a kind nothing is kept of.
+    /// `id`: one of `Tess3d`, `TessMarkup`, `Tess3dCompressed`, by `id_type`; `None` for a kind nothing is kept of.
     pub id: Option<Entity>,
     /// The entity type of `id`.
     pub id_type: u32,
@@ -2044,20 +2076,24 @@ pub fn read_content_base_tess_data(r: &mut BitReader, ctx: &mut Context) -> Resu
 }
 
 /// `PRC_TYPE_TESS_Markup`.
-pub fn read_tess_markup(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+pub fn read_tess_markup(r: &mut BitReader, ctx: &mut Context) -> Result<TessMarkup> {
     ctx.enter("PRC_TYPE_TESS_Markup")?;
     let id: u32 = r.unsigned()?;
     ctx.expect(id, PRC_TYPE_TESS_Markup, "PRC_TYPE_TESS_Markup")?;
-    read_content_base_tess_data(r, ctx)?;
+    let tessellation_coordinates: ContentBaseTessData = read_content_base_tess_data(r, ctx)?;
     let number_of_codes: u32 = r.unsigned()?;
-    skip_unsigned_integers(r, ctx, i64::from(number_of_codes))?;
+    let code_numbers: Vec<u32> = read_unsigned_integers(r, ctx, i64::from(number_of_codes))?;
     let number_of_text_strings: u32 = r.unsigned()?;
-    skip_strings(r, ctx, i64::from(number_of_text_strings))?;
+    let text_strings: Vec<String> = read_strings(r, ctx, i64::from(number_of_text_strings))?;
     r.skip_string()?;
     r.character()?;
     ctx.evaluate_schema(r, PRC_TYPE_TESS_Markup)?;
     ctx.leave();
-    Ok(())
+    Ok(TessMarkup {
+        tessellation_coordinates,
+        code_numbers,
+        text_strings,
+    })
 }
 
 /// `PRC_TYPE_GRAPH_VPicturePattern`.
@@ -2637,11 +2673,11 @@ pub fn read_mkp_leader(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
 }
 
 /// `PRC_TYPE_MKP_Markup`.
-pub fn read_mkp_markup(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+pub fn read_mkp_markup(r: &mut BitReader, ctx: &mut Context) -> Result<MkpMarkup> {
     ctx.enter("PRC_TYPE_MKP_Markup")?;
     let id: u32 = r.unsigned()?;
     ctx.expect(id, PRC_TYPE_MKP_Markup, "PRC_TYPE_MKP_Markup")?;
-    read_root_prc_base_with_graphics(r, ctx)?;
+    let base: RootPRCBaseWithGraphics = read_root_prc_base_with_graphics(r, ctx)?;
     r.unsigned()?;
     r.unsigned()?;
     let number_of_linked_items: u32 = r.unsigned()?;
@@ -2654,11 +2690,14 @@ pub fn read_mkp_markup(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
     for _ in 0..n {
         read_misc_reference_on_prc_base(r, ctx)?;
     }
-    r.unsigned()?;
+    let biased_index_tessellation: u32 = r.unsigned()?;
     ctx.evaluate_schema(r, PRC_TYPE_MKP_Markup)?;
     r.skip_user_data()?;
     ctx.leave();
-    Ok(())
+    Ok(MkpMarkup {
+        base,
+        biased_index_tessellation,
+    })
 }
 
 /// `PRC_TYPE_MKP_AnnotationItem`.
@@ -2725,7 +2764,7 @@ pub fn read_annotation_entity(r: &mut BitReader, ctx: &mut Context) -> Result<()
 }
 
 /// `MarkupData`.
-pub fn read_markup_data(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
+pub fn read_markup_data(r: &mut BitReader, ctx: &mut Context) -> Result<MarkupData> {
     ctx.enter("MarkupData")?;
     let number_of_linked_items: u32 = r.unsigned()?;
     let n = ctx.count(r, i64::from(number_of_linked_items), 15)?;
@@ -2738,9 +2777,12 @@ pub fn read_markup_data(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
         read_mkp_leader(r, ctx)?;
     }
     let number_of_markups: u32 = r.unsigned()?;
+    let mut markups: Vec<MkpMarkup> = Vec::new();
     let n = ctx.count(r, i64::from(number_of_markups), 13)?;
+    ctx.charge(n as u64 * 48)?;
+    markups.reserve(n.min(256));
     for _ in 0..n {
-        read_mkp_markup(r, ctx)?;
+        markups.push(read_mkp_markup(r, ctx)?);
     }
     let number_of_annotation_entities: u32 = r.unsigned()?;
     let n = ctx.count(r, i64::from(number_of_annotation_entities), 1)?;
@@ -2748,7 +2790,9 @@ pub fn read_markup_data(r: &mut BitReader, ctx: &mut Context) -> Result<()> {
         read_annotation_entity(r, ctx)?;
     }
     ctx.leave();
-    Ok(())
+    Ok(MarkupData {
+        markups,
+    })
 }
 
 /// `ContentSurface`.
@@ -3068,7 +3112,7 @@ pub fn read_asm_part_definition(r: &mut BitReader, ctx: &mut Context) -> Result<
     for _ in 0..n {
         representation_items.push(read_ri_representation_item(r, ctx)?);
     }
-    read_markup_data(r, ctx)?;
+    let markups: MarkupData = read_markup_data(r, ctx)?;
     let number_of_views: u32 = r.unsigned()?;
     let n = ctx.count(r, i64::from(number_of_views), 37)?;
     for _ in 0..n {
@@ -3080,6 +3124,7 @@ pub fn read_asm_part_definition(r: &mut BitReader, ctx: &mut Context) -> Result<
     Ok(AsmPartDefinition {
         base,
         representation_items,
+        markups,
     })
 }
 
@@ -3170,7 +3215,7 @@ pub fn read_asm_product_occurrence(r: &mut BitReader, ctx: &mut Context) -> Resu
     for _ in 0..n {
         entity_reference.push(read_misc_entity_reference(r, ctx)?);
     }
-    read_markup_data(r, ctx)?;
+    let markups: MarkupData = read_markup_data(r, ctx)?;
     let number_of_views: u32 = r.unsigned()?;
     let n = ctx.count(r, i64::from(number_of_views), 37)?;
     for _ in 0..n {
@@ -3201,6 +3246,7 @@ pub fn read_asm_product_occurrence(r: &mut BitReader, ctx: &mut Context) -> Resu
         location,
         location_type: location__type,
         entity_reference,
+        markups,
     })
 }
 
@@ -3228,7 +3274,7 @@ pub fn read_asm_file_structure_tree(r: &mut BitReader, ctx: &mut Context) -> Res
     let part_count: u32 = r.unsigned()?;
     let mut parts: Vec<AsmPartDefinition> = Vec::new();
     let n = ctx.count(r, i64::from(part_count), 26)?;
-    ctx.charge(n as u64 * 48)?;
+    ctx.charge(n as u64 * 56)?;
     parts.reserve(n.min(256));
     for _ in 0..n {
         parts.push(read_asm_part_definition(r, ctx)?);
@@ -3236,7 +3282,7 @@ pub fn read_asm_file_structure_tree(r: &mut BitReader, ctx: &mut Context) -> Res
     let product_count: u32 = r.unsigned()?;
     let mut products: Vec<AsmProductOccurrence> = Vec::new();
     let n = ctx.count(r, i64::from(product_count), 42)?;
-    ctx.charge(n as u64 * 80)?;
+    ctx.charge(n as u64 * 88)?;
     products.reserve(n.min(256));
     for _ in 0..n {
         products.push(read_asm_product_occurrence(r, ctx)?);
@@ -3403,7 +3449,7 @@ pub fn read_tess(r: &mut BitReader, ctx: &mut Context) -> Result<Tess> {
     match id__type {
         PRC_TYPE_TESS_3D => id = Some(Entity::Tess3d(Box::new(read_tess3d(r, ctx)?))),
         PRC_TYPE_TESS_3D_Wire => { read_tess3d_wire(r, ctx)?; }
-        PRC_TYPE_TESS_Markup => { read_tess_markup(r, ctx)?; }
+        PRC_TYPE_TESS_Markup => id = Some(Entity::TessMarkup(Box::new(read_tess_markup(r, ctx)?))),
         PRC_TYPE_TESS_3D_Compressed => id = Some(Entity::Tess3dCompressed(Box::new(read_tess3d_compressed(r, ctx)?))),
         other => return Err(ctx.unknown_type(r, "PRC_TYPE_TESS.id", other)),
     }

@@ -13,9 +13,11 @@ mod double_table;
 pub mod face_layout;
 pub mod generated;
 pub mod manual;
+pub mod markup;
 pub mod mesher;
 pub mod scene;
 pub mod schema;
+pub mod stroke_font;
 pub mod types;
 
 use container::{Container, Section};
@@ -265,6 +267,44 @@ mod tests {
         assert!((size[0] - 150.0).abs() < 0.1 && (size[1] - 150.0).abs() < 0.5 && (size[2] - 100.0).abs() < 0.1, "{size:?}");
         let mesh = &scene.meshes[0];
         assert!(mesh.normals.iter().all(|n| ((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() - 1.0).abs() < 1e-3));
+    }
+
+    /// The landing gear's markups (notes, dimensions, tolerances): hidden
+    /// until a view names them, every node its views name found in the
+    /// scene by the identifier PDF viewers give it, but the viewer's own
+    /// folders and the PRC's views.
+    #[test]
+    #[ignore]
+    fn the_views_show_the_markups_they_name() {
+        let pdf = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("local/3dpdf-Aero-LandingGear-V03042024.pdf");
+        if !pdf.exists() {
+            return;
+        }
+        let art = crate::pdf3d::find(&pdf).unwrap().remove(0);
+        let data = crate::pdf3d::extract(&pdf, &art).unwrap();
+        let started = std::time::Instant::now();
+        let scene = super::scene_of(&data).unwrap();
+        let markups: Vec<usize> = (0..scene.nodes.len()).filter(|&i| scene.nodes[i].mesh.is_some_and(|m| scene.meshes[m].overlay)).collect();
+        eprintln!("{} nodes, {} markups in {:?}, notes {:?}", scene.nodes.len(), markups.len(), started.elapsed(), scene.notes);
+        assert!(markups.len() > 200, "{}", markups.len());
+        assert!(markups.iter().all(|&i| !scene.nodes[i].visible));
+        let names: std::collections::HashSet<&str> = scene.nodes.iter().map(|n| n.name.as_str()).collect();
+        for view in art.views.iter().chain(&art.initial) {
+            let mut look = scene.own_look();
+            crate::view3d::apply_nodes(&scene, &mut look, view);
+            let shown: Vec<&str> = markups.iter().filter(|&&i| look.visible[i]).map(|&i| scene.nodes[i].name.rsplit_once('.').map_or("", |n| n.0)).collect();
+            let missing: Vec<&str> = view.nodes.iter().map(|n| n.name.as_str()).filter(|n| !names.contains(n) && !n.starts_with("__") && !n.contains(".3D PMI.") && !n.contains(".PRODUCT VIEWS.")).collect();
+            eprintln!("{:?}: {} nodes named, {} markups shown {:?}; not in the scene {missing:?}", view.name, view.nodes.len(), shown.len(), &shown[..shown.len().min(6)]);
+            // The markups are about the model, not beside it.
+            let (lo, hi) = scene.bounds().unwrap();
+            let (mlo, mhi) = scene.bounds_with(&look.visible).unwrap();
+            let size = (0..3).map(|k| hi[k] - lo[k]).fold(0.0f32, f32::max);
+            assert!((0..3).all(|k| mlo[k] > lo[k] - size && mhi[k] < hi[k] + size), "{:?}: {mlo:?} .. {mhi:?} against {lo:?} .. {hi:?}", view.name);
+        }
+        let notes = art.views.iter().find(|v| v.name == "STARTING VIEW NOTES").unwrap();
+        let mut look = scene.own_look();
+        crate::view3d::apply_nodes(&scene, &mut look, notes);
+        assert!(markups.iter().any(|&i| look.visible[i] && scene.nodes[i].name.starts_with("Text.12.")));
     }
 
     /// The compressed bodies of the samples cut into triangles: how many

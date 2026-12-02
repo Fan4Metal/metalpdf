@@ -53,6 +53,11 @@ pub struct Mesh {
     /// Three a triangle, front counter-clockwise.
     pub indices: Vec<u32>,
     pub parts: Vec<Part>,
+    /// Two a line segment.
+    pub lines: Vec<u32>,
+    /// Drawn as it is, in its vertex colours, unlit, in every render mode
+    /// and without an outline: the notes and dimensions of a model.
+    pub overlay: bool,
 }
 
 impl Mesh {
@@ -94,6 +99,15 @@ pub struct Node {
     pub visible: bool,
 }
 
+/// What a view of the document makes of the nodes, a value a node: shown
+/// or not (it, not those under it), and an opacity multiplied into its
+/// materials.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NodeLook {
+    pub visible: Vec<bool>,
+    pub opacity: Vec<f32>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
     pub meshes: Vec<Mesh>,
@@ -122,18 +136,35 @@ impl Scene {
 
     /// Whether a node is shown: it and every node above it.
     pub fn shown(&self) -> Vec<bool> {
+        self.shown_with(&self.own_look().visible)
+    }
+
+    /// Whether a node is shown when the nodes' own visibility is
+    /// `visible`.
+    pub fn shown_with(&self, visible: &[bool]) -> Vec<bool> {
         let mut out: Vec<bool> = Vec::with_capacity(self.nodes.len());
-        for n in &self.nodes {
+        for (i, n) in self.nodes.iter().enumerate() {
             let parent = n.parent.is_none_or(|p| out.get(p).copied().unwrap_or(true));
-            out.push(n.visible && parent);
+            out.push(visible.get(i).copied().unwrap_or(n.visible) && parent);
         }
         out
     }
 
+    /// The nodes as the scene has them.
+    pub fn own_look(&self) -> NodeLook {
+        NodeLook { visible: self.nodes.iter().map(|n| n.visible).collect(), opacity: vec![1.0; self.nodes.len()] }
+    }
+
     /// The box of what is shown, in scene coordinates; `None` when empty.
     pub fn bounds(&self) -> Option<([f32; 3], [f32; 3])> {
+        self.bounds_with(&self.own_look().visible)
+    }
+
+    /// The box of what is shown when the nodes' own visibility is
+    /// `visible`.
+    pub fn bounds_with(&self, visible: &[bool]) -> Option<([f32; 3], [f32; 3])> {
         let world = self.world_matrices();
-        let shown = self.shown();
+        let shown = self.shown_with(visible);
         let mut lo = [f32::MAX; 3];
         let mut hi = [f32::MIN; 3];
         let mut any = false;

@@ -602,7 +602,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                                 let ready = matches!(active.state, crate::view3d::State::Ready(_));
                                 if let (crate::view3d::State::Ready(scene), Some(camera)) = (&active.state, active.camera.as_mut()) {
                                     let frame3d = crate::view3d::Frame { camera: *camera, mode: active.mode, background: active.background, lighting: active.lighting };
-                                    painter.with_clip_rect(clip).add(crate::view3d::paint_callback(screen, active.renderer.clone(), scene.clone(), frame3d));
+                                    painter.with_clip_rect(clip).add(crate::view3d::paint_callback(screen, active.renderer.clone(), scene.clone(), active.nodes.clone(), frame3d));
                                     // Drags and clicks are the model's; a right
                                     // click opens the page's menu on it.
                                     let r = ui.interact(screen.intersect(clip), ui.scope_id().with(("artwork-3d", i, k)), Sense::click_and_drag());
