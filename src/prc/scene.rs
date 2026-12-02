@@ -82,6 +82,10 @@ struct Builder<'a> {
     /// The faces of those bodies, and how many could not be cut.
     brep_counts: (usize, usize),
     brep_notes: Vec<String>,
+    /// The numbered entities of the uncompressed bodies of each file
+    /// structure's topological contexts, made when a body of one is first
+    /// cut; none when they cannot be.
+    brep_tables: HashMap<(usize, usize), Option<super::brep::convert::Tables<'a>>>,
     /// Markups drawn, and what was left out of them.
     markups: MarkupCounts,
 }
@@ -103,7 +107,7 @@ const MAX_BREP_INDICES: usize = 60_000_000;
 
 /// The scene of what `read` kept of a PRC file.
 pub fn build(file: &File) -> Result<Scene> {
-    let mut b = Builder { file, scene: Scene::default(), unit: None, materials: HashMap::new(), meshes: HashMap::new(), undecoded: Vec::new(), brep_meshes: HashMap::new(), brep_counts: (0, 0), brep_notes: Vec::new(), markups: MarkupCounts::default() };
+    let mut b = Builder { file, scene: Scene::default(), unit: None, materials: HashMap::new(), meshes: HashMap::new(), undecoded: Vec::new(), brep_meshes: HashMap::new(), brep_counts: (0, 0), brep_notes: Vec::new(), brep_tables: HashMap::new(), markups: MarkupCounts::default() };
     // Material 0: what has no style of its own.
     b.scene.materials.push(Material::default());
     let model = &file.model;
@@ -434,9 +438,29 @@ impl<'a> Builder<'a> {
         let (c, b) = ((solid.index_topological_context as usize).checked_sub(1)?, (solid.index_body as usize).checked_sub(1)?);
         let context = geometry.topo_contexts.get(c)?;
         let body = context.bodies.get(b)?;
-        let Some(Entity::TopoBrepDataCompress(brep)) = &body.id else {
-            self.brep_notes.push("solids of uncompressed exact geometry are not read yet".into());
-            return None;
+        // An uncompressed body is first turned into the model a compressed
+        // one reads into, against the numbers of its context.
+        let converted;
+        let brep = match &body.id {
+            Some(Entity::TopoBrepDataCompress(brep)) => &**brep,
+            Some(Entity::TopoBrepData(data)) => {
+                let tables = self.brep_tables.entry((structure, c)).or_insert_with(|| super::brep::convert::index(context).ok());
+                match tables.as_ref().map(|t| super::brep::convert::convert(data, t, context.tolerance)) {
+                    Some(Ok(b)) => {
+                        converted = b;
+                        &converted
+                    }
+                    Some(Err(why)) => {
+                        self.brep_notes.push(format!("a solid's exact geometry does not hold together: {why}"));
+                        return None;
+                    }
+                    None => {
+                        self.brep_notes.push("the topology of a solid's exact geometry could not be numbered".into());
+                        return None;
+                    }
+                }
+            }
+            _ => return None,
         };
         // A context's scale takes the coordinates of its bodies to the
         // file's (1000 in most of Caly's corpus; an unusable 0 in a few).

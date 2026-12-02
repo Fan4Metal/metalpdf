@@ -318,21 +318,45 @@ mod tests {
             let file = super::read_with(&data, super::Geometry::Always).unwrap();
             let (mut faces, mut dropped, mut unsupported, mut triangles) = (0, 0, 0, 0);
             let started = std::time::Instant::now();
+            let (mut uncompressed, mut converted) = (0, 0);
             for s in &file.structures {
                 for context in s.exact_geometry.iter().flat_map(|g| &g.topo_contexts) {
+                    let tables = super::brep::convert::index(context).unwrap();
                     for b in &context.bodies {
-                        if let Some(super::generated::Entity::TopoBrepDataCompress(body)) = &b.id {
-                            let m = super::brep::tessellate::tessellate(body, usize::MAX);
+                        let body = match &b.id {
+                            Some(super::generated::Entity::TopoBrepDataCompress(body)) => Some((**body).clone()),
+                            Some(super::generated::Entity::TopoBrepData(data)) => {
+                                uncompressed += 1;
+                                let made = super::brep::convert::convert(data, &tables, context.tolerance);
+                                if let Err(e) = &made {
+                                    eprintln!("{label}: an uncompressed body: {e}");
+                                }
+                                converted += usize::from(made.is_ok());
+                                made.ok()
+                            }
+                            _ => None,
+                        };
+                        if let Some(body) = body {
+                            let m = super::brep::tessellate::tessellate(&body, usize::MAX);
                             faces += m.counts.faces;
                             dropped += m.counts.dropped;
                             unsupported += m.counts.unsupported;
                             triangles += m.counts.triangles;
                             assert!(m.normals.chunks(3).all(|n| ((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() - 1.0).abs() < 1e-6));
+                            if body.coedge_reversed.is_some() {
+                                let kinds: Vec<String> = body.faces.iter().map(|f| format!("{:?}", f.kind)).collect();
+                                let (lo, hi) = m.points.chunks(3).fold(([f64::MAX; 3], [f64::MIN; 3]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])], [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])]));
+                                eprintln!("{label}:   uncompressed: faces {kinds:?}, {} loops, {} curves, {} triangles, box {lo:.2?} .. {hi:.2?}", body.loops.len(), body.curves.len(), m.counts.triangles);
+                            }
                         }
                     }
                 }
             }
-            eprintln!("{label}: {faces} faces, {dropped} dropped, {unsupported} unsupported, {triangles} triangles in {:?}", started.elapsed());
+            eprintln!("{label}: {faces} faces, {dropped} dropped, {unsupported} unsupported, {triangles} triangles in {:?}; {converted} of {uncompressed} uncompressed bodies converted", started.elapsed());
+            assert_eq!(converted, uncompressed, "{label}");
+            if label == "epix" {
+                assert_eq!((faces, dropped, unsupported), (375, 0, 0), "epix: its 360 compressed faces and its 15 uncompressed ones");
+            }
             assert!(triangles > 0, "{label}");
         }
     }
