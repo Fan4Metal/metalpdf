@@ -602,7 +602,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, textures: &mut Textures, frame: u64, pal
                                 let ready = matches!(active.state, crate::view3d::State::Ready(_));
                                 if let (crate::view3d::State::Ready(scene), Some(camera)) = (&active.state, active.camera.as_mut()) {
                                     let frame3d = crate::view3d::Frame { camera: *camera, mode: active.mode, background: active.background, lighting: active.lighting };
-                                    painter.with_clip_rect(clip).add(crate::view3d::paint_callback(screen, active.renderer.clone(), scene.clone(), active.nodes.clone(), frame3d));
+                                    painter.with_clip_rect(clip).add(crate::view3d::paint_callback(screen, active.renderer.clone(), scene.clone(), active.shown.clone(), frame3d));
                                     // Drags and clicks are the model's; a right
                                     // click opens the page's menu on it.
                                     let r = ui.interact(screen.intersect(clip), ui.scope_id().with(("artwork-3d", i, k)), Sense::click_and_drag());
@@ -1030,6 +1030,18 @@ fn model_bar(ui: &mut Ui, area: Rect, active: &mut crate::view3d::Active, art: &
                     }
                 }
             });
+        }
+        if matches!(&active.state, crate::view3d::State::Ready(scene) if scene.has_overlays()) {
+            let on = active.markups;
+            let tip = if on {
+                tr!("Notes and dimensions shown as the view says (a click: hidden)", "Надписи и размеры показаны, как задаёт вид (щелчок: скрыть)")
+            } else {
+                tr!("Notes and dimensions hidden (a click: shown as the view says)", "Надписи и размеры скрыты (щелчок: показать, как задаёт вид)")
+            };
+            if crate::ui::icon_button(ui, Icon::Markup, on, tip).clicked() {
+                active.set_markups(!on);
+                used = true;
+            }
         }
         ui.add(egui::Separator::default().spacing(10.0).shrink(4.0));
         if let Some(camera) = active.camera.as_mut() {

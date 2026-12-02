@@ -163,6 +163,9 @@ pub enum Icon {
     /// A frame, its lower right half filled: a background colour
     /// (MetalPDF).
     Background,
+    /// A dimension: a measured line between two extension lines, its
+    /// text over it: the notes and dimensions of a 3D model (MetalPDF).
+    Markup,
 }
 
 impl Icon {
@@ -241,6 +244,7 @@ impl Icon {
         Icon::Shading,
         Icon::Light,
         Icon::Background,
+        Icon::Markup,
     ];
 }
 
@@ -554,6 +558,18 @@ pub fn paint(painter: &Painter, icon: Icon, c: Pos2, size: f32, color: Color32, 
             // A frame, its lower right half filled.
             painter.add(solid(&[(-5.8, 4.8), (5.8, -4.8), (5.8, 4.8)], color));
             painter.rect_stroke(rect(-6.5, -5.5, 13.0, 11.0), 1.5 * k, line, StrokeKind::Middle);
+        }
+        Icon::Markup => {
+            // The extension lines, the dimension line with a head at each
+            // end, and two lines of text over it.
+            painter.line_segment([p(-6.5, -0.5), p(-6.5, 6.5)], line);
+            painter.line_segment([p(6.5, -0.5), p(6.5, 6.5)], line);
+            painter.line_segment([p(-6.2, 3.5), p(6.2, 3.5)], line);
+            for t in [1.0f32, -1.0] {
+                painter.add(polyline(&[(t * -3.8, 1.4), (t * -6.0, 3.5), (t * -3.8, 5.6)]));
+            }
+            painter.line_segment([p(-3.5, -5.5), p(3.5, -5.5)], pen(1.2));
+            painter.line_segment([p(-2.0, -2.8), p(2.0, -2.8)], pen(1.2));
         }
         Icon::File => {
             // A page with its top right corner folded.

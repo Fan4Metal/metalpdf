@@ -155,6 +155,24 @@ impl Scene {
         NodeLook { visible: self.nodes.iter().map(|n| n.visible).collect(), opacity: vec![1.0; self.nodes.len()] }
     }
 
+    /// Whether it has notes and dimensions (`overlay` meshes).
+    pub fn has_overlays(&self) -> bool {
+        self.meshes.iter().any(|m| m.overlay)
+    }
+
+    /// `look` with the nodes of `overlay` meshes hidden.
+    pub fn without_overlays(&self, look: &NodeLook) -> NodeLook {
+        let mut out = look.clone();
+        for (i, n) in self.nodes.iter().enumerate() {
+            if n.mesh.and_then(|m| self.meshes.get(m)).is_some_and(|m| m.overlay)
+                && let Some(v) = out.visible.get_mut(i)
+            {
+                *v = false;
+            }
+        }
+        out
+    }
+
     /// The box of what is shown, in scene coordinates; `None` when empty.
     pub fn bounds(&self) -> Option<([f32; 3], [f32; 3])> {
         self.bounds_with(&self.own_look().visible)

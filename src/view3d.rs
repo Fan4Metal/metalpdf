@@ -982,9 +982,29 @@ pub struct Active {
     /// the initial view makes of them.
     pub nodes: Arc<NodeLook>,
     pub initial_nodes: Arc<NodeLook>,
+    /// The panel's switch: the markups (notes, dimensions) shown as the
+    /// views say, or all hidden; kept through the views.
+    pub markups: bool,
+    /// `nodes` as drawn: the markups hidden when `markups` is off.
+    pub shown: Arc<NodeLook>,
 }
 
 impl Active {
+    /// Shows the markups as the views say, or hides them all; the camera
+    /// stays.
+    pub fn set_markups(&mut self, on: bool) {
+        self.markups = on;
+        self.refresh();
+    }
+
+    /// `shown` again, after `nodes` or `markups` changed.
+    fn refresh(&mut self) {
+        self.shown = match (&self.state, self.markups) {
+            (State::Ready(scene), false) => Arc::new(scene.without_overlays(&self.nodes)),
+            _ => self.nodes.clone(),
+        };
+    }
+
     fn look_of(view: Option<&View>) -> (RenderMode, [f32; 3], Lighting) {
         (
             RenderMode::of_name(view.and_then(|v| v.render_mode.as_deref())),
@@ -1052,6 +1072,8 @@ impl Models {
             initial_look: look,
             nodes: Arc::default(),
             initial_nodes: Arc::default(),
+            markups: true,
+            shown: Arc::default(),
         });
     }
 
@@ -1062,12 +1084,14 @@ impl Models {
         if let Some(v) = &artwork.initial {
             apply_nodes(&scene, &mut nodes, v);
         }
-        let camera = Camera::of_view(artwork.initial.as_ref(), scene.bounds_with(&nodes.visible));
-        a.camera = Some(camera);
-        a.initial = Some(camera);
+        let scene = Arc::new(scene);
         a.nodes = Arc::new(nodes);
         a.initial_nodes = a.nodes.clone();
-        a.state = State::Ready(Arc::new(scene));
+        a.state = State::Ready(scene.clone());
+        a.refresh();
+        let camera = Camera::of_view(artwork.initial.as_ref(), scene.bounds_with(&a.shown.visible));
+        a.camera = Some(camera);
+        a.initial = Some(camera);
     }
 
     pub fn fail(&mut self, index: usize, reason: String) {
@@ -1088,23 +1112,21 @@ impl Models {
     pub fn set_view(&mut self, index: usize, view: Option<&View>) {
         let Some(a) = self.get_mut(index) else { return };
         let State::Ready(scene) = &a.state else { return };
-        let nodes = match view {
+        let scene = scene.clone();
+        let (nodes, camera) = match view {
             Some(v) => {
                 let mut nodes = (*a.nodes).clone();
-                apply_nodes(scene, &mut nodes, v);
-                Arc::new(nodes)
+                apply_nodes(&scene, &mut nodes, v);
+                (Arc::new(nodes), None)
             }
-            None => a.initial_nodes.clone(),
-        };
-        let camera = match view {
-            Some(v) => Camera::of_view(Some(v), scene.bounds_with(&nodes.visible)),
             None => match a.initial {
-                Some(c) => c,
+                Some(c) => (a.initial_nodes.clone(), Some(c)),
                 None => return,
             },
         };
-        a.camera = Some(camera);
         a.nodes = nodes;
+        a.refresh();
+        a.camera = Some(camera.unwrap_or_else(|| Camera::of_view(view, scene.bounds_with(&a.shown.visible))));
         match view {
             Some(v) => {
                 a.mode = RenderMode::of_name(v.render_mode.as_deref());
@@ -1311,5 +1333,41 @@ mod tests {
         apply_nodes(&scene, &mut look, &next);
         assert_eq!(look.visible, vec![true, false, true, true]);
         assert_eq!(scene.shown_with(&[false, true, true, true]), vec![false; 4], "a hidden occurrence hides what is under it");
+    }
+
+    #[test]
+    fn the_switch_hides_the_markups_through_the_views() {
+        let node = |name: &str, mesh: usize, visible: bool| crate::scene3d::Node { parent: None, local: crate::scene3d::IDENTITY, name: name.into(), mesh: Some(mesh), materials: vec![0], visible };
+        let mesh = |overlay: bool| crate::scene3d::Mesh { positions: vec![[0.0; 3]], normals: vec![[0.0; 3]], overlay, ..Default::default() };
+        let scene = Arc::new(Scene { meshes: vec![mesh(false), mesh(true)], nodes: vec![node("Body", 0, true), node("Note.aa01", 1, false)], ..Default::default() });
+        assert!(scene.has_overlays());
+        let look = Arc::new(scene.own_look());
+        let mut models = Models::default();
+        models.active.push(Active {
+            index: 0,
+            state: State::Ready(scene),
+            camera: None,
+            initial: Some(Camera::of_view(None, None)),
+            renderer: Shared::default(),
+            mode: RenderMode::Solid,
+            background: [1.0; 3],
+            lighting: Lighting::Headlamp,
+            initial_look: (RenderMode::Solid, [1.0; 3], Lighting::Headlamp),
+            nodes: look.clone(),
+            initial_nodes: look.clone(),
+            markups: true,
+            shown: look,
+        });
+        let mut v = view([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], 1.0, Projection::Orthographic { scale: 1.0, binding: Binding::Min });
+        v.nodes = vec![crate::pdf3d::ViewNode { name: "Note.aa01".into(), visible: Some(true), opacity: None }];
+        models.set_view(0, Some(&v));
+        assert_eq!(models.active[0].shown.visible, vec![true, true], "the view shows its note");
+        models.active[0].set_markups(false);
+        assert_eq!(models.active[0].shown.visible, vec![true, false]);
+        assert_eq!(models.active[0].nodes.visible, vec![true, true], "what the view said is kept");
+        models.set_view(0, Some(&v));
+        assert_eq!(models.active[0].shown.visible, vec![true, false], "hidden through the next view");
+        models.active[0].set_markups(true);
+        assert_eq!(models.active[0].shown.visible, vec![true, true]);
     }
 }
