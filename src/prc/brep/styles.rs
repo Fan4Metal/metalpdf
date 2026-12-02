@@ -49,14 +49,14 @@ pub fn of(extra: Option<&[ExtraGeometry]>, contexts: &[TopoContext], context: us
     }
     // The current graphics up to the body's first face, then the body's
     // faces.
-    let mut current = FaceGraphics { style: 0, behavior: 0 };
-    let mut faces = vec![FaceGraphics { style: 0, behavior: 0 }; target.faces.len()];
+    let mut current = FaceGraphics { style: 0, behavior: 0, over: 0 };
+    let mut faces = vec![FaceGraphics { style: 0, behavior: 0, over: 0 }; target.faces.len()];
     let mut any = false;
     for (e, element) in elements.iter().enumerate().take(start + order.len()) {
-        let mut graphics = FaceGraphics { style: 0, behavior: 0 };
+        let mut graphics = FaceGraphics { style: 0, behavior: 0, over: 0 };
         if element.has_graphics {
             if !element.graphic_behavior.use_context {
-                current = FaceGraphics { style: element.graphic_behavior.biased_index_of_line_style, behavior: u32::from(element.graphic_behavior.behavior_bit_field) };
+                current = FaceGraphics { style: element.graphic_behavior.biased_index_of_line_style, behavior: u32::from(element.graphic_behavior.behavior_bit_field), over: 0 };
             }
             graphics = current;
         }

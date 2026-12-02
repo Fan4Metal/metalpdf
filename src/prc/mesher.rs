@@ -18,18 +18,28 @@ use super::{Error, Result};
 use crate::scene3d::{Mesh, emit};
 
 /// The graphics a face gives its triangles: its style (an index into the
-/// file structure's styles plus one) and its behaviour bits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// file structure's styles plus one) and its behaviour bits; `over`, what
+/// an occurrence says of the face, as a number its caller gives (from 1;
+/// 0 for nothing): faces that differ only in it have slots of their own,
+/// which the caller gives the occurrence's appearance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FaceGraphics {
     pub style: u32,
     pub behavior: u32,
+    pub over: u32,
 }
 
 impl FaceGraphics {
-    /// A face that names a style has a slot of its own.
+    /// A face that names a style, or that an occurrence says something
+    /// of, has a slot of its own.
     fn has_slot(&self) -> bool {
-        self.style != 0
+        self.style != 0 || self.over != 0
     }
+}
+
+/// What an occurrence says of face `face`: 0 for nothing.
+fn over_of(overrides: &[u32], face: usize) -> u32 {
+    overrides.get(face).copied().unwrap_or(0)
 }
 
 /// A tessellation as a mesh; `slots[i]` is what material slot `i + 1`
@@ -50,14 +60,16 @@ fn invalid(m: &str) -> Error {
 
 /// The styles of a plain tessellation's faces, each once, in face order:
 /// one for a face, or one a primitive (ISO 14739-1, 7.8.6.1).
-pub fn plain_slots(tess: &Tess3d) -> Result<Vec<FaceGraphics>> {
+/// `overrides`, when not empty, has per face what an occurrence says of it.
+pub fn plain_slots(tess: &Tess3d, overrides: &[u32]) -> Result<Vec<FaceGraphics>> {
     let mut seen = std::collections::HashSet::new();
     let mut slots = Vec::new();
-    for face in &tess.face_tessellation_data {
+    for (f, face) in tess.face_tessellation_data.iter().enumerate() {
         let styles = &face.line_attributes;
-        let primitives = if styles.len() <= 1 { styles.len() } else { primitive_count(face, styles.len())? };
+        let over = over_of(overrides, f);
+        let primitives = if styles.len() <= 1 { usize::from(styles.len() == 1 || over != 0) } else { primitive_count(face, styles.len())? };
         for entity in 0..primitives {
-            let g = FaceGraphics { style: styles.get(entity).copied().unwrap_or(0), behavior: face.behavior };
+            let g = FaceGraphics { style: styles.get(entity).copied().unwrap_or(0), behavior: face.behavior, over };
             if g.has_slot() && seen.insert(g) {
                 slots.push(g);
             }
@@ -74,14 +86,14 @@ fn primitive_count(face: &TessFace, most: usize) -> Result<usize> {
     Ok(face_layout::primitives(face.used_entities_flag, &face.triangulateddata, 0, false, texture_indices(face))?.len().min(most))
 }
 
-fn slot_of(face: &TessFace, entity: usize, slot_of_style: &HashMap<FaceGraphics, u32>) -> u32 {
+fn slot_of(face: &TessFace, entity: usize, over: u32, slot_of_style: &HashMap<FaceGraphics, u32>) -> u32 {
     let styles = &face.line_attributes;
     let style = match styles.len() {
         0 => 0,
         1 => styles[0],
         _ => styles.get(entity).copied().unwrap_or(0),
     };
-    let g = FaceGraphics { style, behavior: face.behavior };
+    let g = FaceGraphics { style, behavior: face.behavior, over };
     if g.has_slot() { slot_of_style.get(&g).copied().unwrap_or(0) } else { 0 }
 }
 
@@ -126,8 +138,8 @@ fn scaled(index: u32, size: u32, count: usize, what: &str) -> Result<i64> {
 }
 
 /// A plain tessellation (`PRC_TYPE_TESS_3D`) as a mesh, the slots marked
-/// in `hidden_slots` left out.
-pub fn plain(tess: &Tess3d, hidden_slots: &[bool]) -> Result<Meshed> {
+/// in `hidden_slots` left out; `overrides` as for `plain_slots`.
+pub fn plain(tess: &Tess3d, hidden_slots: &[bool], overrides: &[u32]) -> Result<Meshed> {
     let coordinates = &tess.tessellation_coordinates.coordinates;
     let normal_coordinates = &tess.normal_coordinates;
     let indices = &tess.triangulated_index_array;
@@ -135,7 +147,7 @@ pub fn plain(tess: &Tess3d, hidden_slots: &[bool]) -> Result<Meshed> {
     let normal_count = normal_coordinates.len() / 3;
     let normals_stored = !tess.must_calculate_normals;
     let starts = face_starts(tess)?;
-    let slots = plain_slots(tess)?;
+    let slots = plain_slots(tess, overrides)?;
     let slot_of_style: HashMap<FaceGraphics, u32> = slots.iter().enumerate().map(|(i, g)| (*g, i as u32 + 1)).collect();
     let mut any_color = false;
     let mut used = 0usize;
@@ -155,7 +167,7 @@ pub fn plain(tess: &Tess3d, hidden_slots: &[bool]) -> Result<Meshed> {
             if used > indices.len() {
                 return Err(invalid("the faces of a PRC tessellation use more indices than it has"));
             }
-            let slot = slot_of(face, entity, &slot_of_style);
+            let slot = slot_of(face, entity, over_of(overrides, f), &slot_of_style);
             if hidden(slot, hidden_slots) {
                 // Its points still count: the vertex colours are in the order of all of them.
                 point_of_face += p.point_count;
@@ -208,7 +220,7 @@ pub fn plain(tess: &Tess3d, hidden_slots: &[bool]) -> Result<Meshed> {
 /// The graphics of every triangle of a compressed tessellation: a style
 /// stored when the first triangle of a face is met, or one for every
 /// triangle of a face that has several (7.8.9.6).
-fn compressed_graphics(tess: &Tess3dCompressed) -> Vec<Option<FaceGraphics>> {
+fn compressed_graphics(tess: &Tess3dCompressed, overrides: &[u32]) -> Vec<Option<FaceGraphics>> {
     let face_count = tess.face_count.max(1);
     let mut style_of_face: Vec<Option<u32>> = vec![None; face_count];
     let several = &tess.is_multiple_line_attribute_on_face;
@@ -241,22 +253,22 @@ fn compressed_graphics(tess: &Tess3dCompressed) -> Vec<Option<FaceGraphics>> {
             }
         };
         let behavior = tess.behaviors.get(face).map_or(SHOWN_BY_DEFAULT, |&b| u32::from(b));
-        out.push(Some(FaceGraphics { style, behavior }));
+        out.push(Some(FaceGraphics { style, behavior, over: over_of(overrides, face) }));
     }
     out
 }
 
-pub fn compressed_slots(tess: &Tess3dCompressed) -> Vec<FaceGraphics> {
+pub fn compressed_slots(tess: &Tess3dCompressed, overrides: &[u32]) -> Vec<FaceGraphics> {
     let mut seen = std::collections::HashSet::new();
-    compressed_graphics(tess).into_iter().flatten().filter(|g| g.has_slot() && seen.insert(*g)).collect()
+    compressed_graphics(tess, overrides).into_iter().flatten().filter(|g| g.has_slot() && seen.insert(*g)).collect()
 }
 
-/// A compressed tessellation as a mesh.
-pub fn compressed(tess: &Tess3dCompressed, hidden_slots: &[bool]) -> Result<Meshed> {
+/// A compressed tessellation as a mesh; `overrides` as for `plain_slots`.
+pub fn compressed(tess: &Tess3dCompressed, hidden_slots: &[bool], overrides: &[u32]) -> Result<Meshed> {
     let g = compressed::decode(tess)?;
-    let slots = compressed_slots(tess);
+    let slots = compressed_slots(tess, overrides);
     let slot_of_style: HashMap<FaceGraphics, u32> = slots.iter().enumerate().map(|(i, g)| (*g, i as u32 + 1)).collect();
-    let graphics = compressed_graphics(tess);
+    let graphics = compressed_graphics(tess, overrides);
     let colored = !g.corner_colors.is_empty();
     let mut corner_point = Vec::with_capacity(g.corners.len());
     let mut corner_normal = Vec::with_capacity(g.corners.len());

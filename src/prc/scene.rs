@@ -5,9 +5,12 @@
 //! tessellation, shown by a node wherever the part is used (ISO 14739-1,
 //! 5.1). Appearance is inherited down the tree to the faces: each entity
 //! may name a style, and behaviour bits say whether a father's or a son's
-//! wins. After Caly.Rendering.Scene3D's `PrcSceneBuilder` and
-//! `PrcTransforms` (MIT); what an occurrence says of the entities under it
-//! (`entity_reference`) and textures are not applied yet.
+//! wins. What an occurrence says of the entities under it
+//! (`entity_reference`) holds for that use of its part: an item's colour,
+//! its removal or its placement, a face's colour or removal; of two
+//! occurrences that say something of one entity the outer one wins. After
+//! Caly.Rendering.Scene3D's `PrcSceneBuilder` and `PrcTransforms` (MIT);
+//! textures are not applied yet.
 //!
 //! Nodes are named as PDF viewers name them, for the views of a document
 //! to show and hide them by name (`reference`); markups (notes,
@@ -17,7 +20,7 @@
 use std::collections::HashMap;
 
 use super::generated::{AsmProductOccurrence, Entity, FileIdentifier, GraphMaterial, MkpMarkup, RiBrepModel, RiRepresentationItem, RepresentationItemContent, Transformation3D, UniqueId};
-use super::types::{PRC_TYPE_ASM_ProductOccurrence, PRC_TYPE_MKP_Markup};
+use super::types::{PRC_TYPE_ASM_ProductOccurrence, PRC_TYPE_MKP_Markup, PRC_TYPE_TOPO_Face};
 use super::mesher::{self, FaceGraphics};
 use super::{Error, File, Result};
 use crate::scene3d::{IDENTITY, Mat4, Material, Node, Scene};
@@ -61,8 +64,31 @@ struct OccurrenceId {
 
 /// A style of a file structure: the structure and the style's index plus one.
 type StyleRef = Option<(usize, u32)>;
-/// A tessellation of a file structure, with the slots left out of its mesh.
-type MeshKey = (usize, usize, Vec<bool>);
+/// A tessellation of a file structure, with the slots left out of its mesh
+/// and what is said of its faces (empty for nothing).
+type MeshKey = (usize, usize, Vec<bool>, Vec<u32>);
+
+/// What an occurrence says of an entity under it: a style of the
+/// occurrence's file structure, behaviour bits, and for an item a
+/// coordinate system of that file structure (its index plus one; 0 for
+/// none) that places it in its part.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct EntityOverride {
+    structure: usize,
+    style: u32,
+    behavior: u32,
+    placement: u32,
+}
+
+/// An entity an occurrence says something of, in a file structure: a
+/// representation item, by its type and unique identifier, or a face, by
+/// the topological context and body as an item names them (from 1) and
+/// its number in the body (from 0).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Target {
+    Item { structure: usize, kind: u32, id: u32 },
+    Face { structure: usize, context: u32, body: u32, face: u32 },
+}
 /// The mesh made of it, its slots' graphics, whether it has vertex colours.
 type MadeMesh = Option<(usize, Vec<FaceGraphics>, bool)>;
 /// The mesh made of a body drawn from its exact geometry, and its slots'
@@ -88,6 +114,17 @@ struct Builder<'a> {
     brep_tables: HashMap<(usize, usize), Option<super::brep::convert::Tables<'a>>>,
     /// Markups drawn, and what was left out of them.
     markups: MarkupCounts,
+    /// What the occurrences above the entity being added say of the
+    /// entities under them.
+    overrides: HashMap<Target, EntityOverride>,
+    /// Of how many faces of each body (file structure, context, body)
+    /// something is said there.
+    face_override_bodies: HashMap<(usize, u32, u32), usize>,
+    /// Something was said of edges, vertices, faces not found by one
+    /// number, or a face was to be moved.
+    topology_not_applied: bool,
+    /// Something was said of faces of a solid drawn from its exact geometry.
+    brep_faces_not_applied: bool,
 }
 
 #[derive(Default)]
@@ -107,7 +144,7 @@ const MAX_BREP_INDICES: usize = 60_000_000;
 
 /// The scene of what `read` kept of a PRC file.
 pub fn build(file: &File) -> Result<Scene> {
-    let mut b = Builder { file, scene: Scene::default(), unit: None, materials: HashMap::new(), meshes: HashMap::new(), undecoded: Vec::new(), brep_meshes: HashMap::new(), brep_counts: (0, 0), brep_notes: Vec::new(), brep_tables: HashMap::new(), markups: MarkupCounts::default() };
+    let mut b = Builder { file, scene: Scene::default(), unit: None, materials: HashMap::new(), meshes: HashMap::new(), undecoded: Vec::new(), brep_meshes: HashMap::new(), brep_counts: (0, 0), brep_notes: Vec::new(), brep_tables: HashMap::new(), markups: MarkupCounts::default(), overrides: HashMap::new(), face_override_bodies: HashMap::new(), topology_not_applied: false, brep_faces_not_applied: false };
     // Material 0: what has no style of its own.
     b.scene.materials.push(Material::default());
     let model = &file.model;
@@ -135,6 +172,12 @@ pub fn build(file: &File) -> Result<Scene> {
     let (faces, left_out) = b.brep_counts;
     if left_out > 0 {
         b.scene.notes.push(format!("{left_out} of {faces} faces of solids could not be cut into triangles"));
+    }
+    if b.topology_not_applied {
+        b.scene.notes.push("what the assembly says of edges, vertices or faces of its parts that it moves or does not locate is not applied".into());
+    }
+    if b.brep_faces_not_applied {
+        b.scene.notes.push("what the assembly says of single faces of solids drawn from their exact geometry is not applied".into());
     }
     b.brep_notes.dedup();
     b.scene.notes.append(&mut b.brep_notes);
@@ -229,6 +272,8 @@ impl<'a> Builder<'a> {
             appearance.withheld = true;
         }
         self.apply(&mut appearance, id.structure, graphics.biased_index_of_line_style, behavior, true);
+        let mut overridden = Vec::new();
+        self.add_overrides(occurrence, id.structure, &mut overridden);
         // What the occurrence shows: its own part and sons, else its
         // prototype's (or its external data's), through as many
         // prototypes as it takes; the first with a name or a location
@@ -252,6 +297,7 @@ impl<'a> Builder<'a> {
                 let (structure, style) = (current.structure, g.biased_index_of_line_style);
                 self.apply(&mut appearance, structure, style, b, true);
                 let o = self.occurrence(current)?;
+                self.add_overrides(o, current.structure, &mut overridden);
                 if name.is_empty() {
                     name = o.base.base.base.entity_name.name.clone();
                 }
@@ -336,7 +382,138 @@ impl<'a> Builder<'a> {
                 self.add_occurrence(OccurrenceId { structure: sons.structure, index: c as usize }, Some(node), of_child, depth + 1)?;
             }
         }
+        // What it said holds under it only.
+        self.take_back(overridden);
         Ok(())
+    }
+
+    /// Takes what an occurrence says of entities under it (ISO 14739-1:
+    /// "modifiers towards their nominal definition, which may include
+    /// location, color, and visibility"): assemblies colour the items of
+    /// their parts that way, remove them, place them elsewhere, or colour
+    /// single faces of their bodies (7.4.7: the body's topological context
+    /// and number, and the face's number in the body). An entity already
+    /// said something of keeps it: the outer occurrence has the last word.
+    /// The keys added are pushed to `added`, for `take_back`.
+    fn add_overrides(&mut self, occurrence: &AsmProductOccurrence, structure: usize, added: &mut Vec<Target>) {
+        for reference in &occurrence.entity_reference {
+            let content = &reference.content_entity_reference;
+            let g = &content.base.graphics_content;
+            let behavior = u32::from(g.behavior_bit_field);
+            let says = g.biased_index_of_line_style != 0 || behavior & REMOVED != 0;
+            let mut placement = 0;
+            let key = match content.reference_data.as_ref().and_then(|d| d.data.as_ref()) {
+                Some(Entity::MiscReferenceOnTopology(t)) => match t.data.as_deref() {
+                    Some(face) if t.type_of_entity == PRC_TYPE_TOPO_Face && face.indices.len() == 1 => {
+                        if content.index_of_local_coordinate_system != 0 {
+                            // A face is drawn with its body: it cannot be moved apart from it.
+                            self.topology_not_applied = true;
+                        }
+                        if !says {
+                            continue;
+                        }
+                        let of = if face.flag { Some(structure) } else { self.find_structure(&face.unique_id) };
+                        of.map(|structure| Target::Face { structure, context: face.index_of_topological_index, body: face.index_of_body, face: face.indices[0] })
+                    }
+                    // Edges and vertices are there for markups to point at.
+                    _ => {
+                        self.topology_not_applied = true;
+                        continue;
+                    }
+                },
+                Some(Entity::MiscReferenceOnPRCBase(t)) => {
+                    // Counted from 1, as an item's own coordinate system
+                    // (a PROSTEP sample names the last of 239 by 239),
+                    // though 7.4.10.1 says "-1 if none".
+                    placement = content.index_of_local_coordinate_system;
+                    if !says && placement == 0 {
+                        continue;
+                    }
+                    let of = if t.flag { Some(structure) } else { self.find_structure(&t.different_unique_id) };
+                    of.map(|structure| Target::Item { structure, kind: t.type_of_entity, id: t.unique_id })
+                }
+                _ => continue,
+            };
+            let Some(key) = key else { continue };
+            if let std::collections::hash_map::Entry::Vacant(e) = self.overrides.entry(key) {
+                e.insert(EntityOverride { structure, style: g.biased_index_of_line_style, behavior, placement });
+                added.push(key);
+                if let Target::Face { structure, context, body, .. } = key {
+                    *self.face_override_bodies.entry((structure, context, body)).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+
+    /// Takes back what an occurrence said, once all under it is added.
+    fn take_back(&mut self, keys: Vec<Target>) {
+        for key in keys {
+            self.overrides.remove(&key);
+            if let Target::Face { structure, context, body, .. } = key {
+                let body = (structure, context, body);
+                if let Some(left) = self.face_override_bodies.get_mut(&body) {
+                    *left -= 1;
+                    if *left == 0 {
+                        self.face_override_bodies.remove(&body);
+                    }
+                }
+            }
+        }
+    }
+
+    /// What the occurrences above say of an item, applied to its
+    /// appearance: the item's placement (theirs, else its own), or none
+    /// when they remove it. Their style is applied over the item's own and
+    /// then holds for its faces and members (an assembly's colour of a part
+    /// overrides the part's).
+    fn item_said(&self, a: &mut Appearance, content: &RepresentationItemContent, structure: usize, kind: u32) -> Option<Mat4> {
+        let own = || self.placement(structure, content.biased_index_local_coordinate_system);
+        if self.overrides.is_empty() {
+            return Some(own());
+        }
+        let key = Target::Item { structure, kind, id: content.base.base.unique_id };
+        match self.overrides.get(&key).copied() {
+            Some(o) if o.behavior & REMOVED != 0 => None,
+            Some(o) => {
+                self.apply_override(a, o);
+                Some(if o.placement != 0 { self.placement(o.structure, o.placement) } else { own() })
+            }
+            None => Some(own()),
+        }
+    }
+
+    /// What the occurrences above an item say of the faces of its body,
+    /// by the face's number in the item's tessellation of `face_count`
+    /// faces: each different thing said once, and per face its number
+    /// there plus one (0 for nothing); both empty when nothing is said of
+    /// them. A face's number in its body is its number in the tessellation
+    /// of the body's item (the faces of a tessellation are those of its
+    /// body in the order of its shells).
+    fn face_overrides(&self, structure: usize, body: Option<(u32, u32)>, face_count: usize) -> (Vec<u32>, Vec<EntityOverride>) {
+        let Some((context, body)) = body else { return Default::default() };
+        let Some(&count) = self.face_override_bodies.get(&(structure, context, body)) else { return Default::default() };
+        let mut left = count;
+        let mut said: Vec<EntityOverride> = Vec::new();
+        let mut faces = Vec::new();
+        for f in 0..face_count {
+            if left == 0 {
+                break;
+            }
+            let Some(&o) = self.overrides.get(&Target::Face { structure, context, body, face: f as u32 }) else { continue };
+            let number = match said.iter().position(|s| *s == o) {
+                Some(n) => n,
+                None => {
+                    said.push(o);
+                    said.len() - 1
+                }
+            };
+            if faces.is_empty() {
+                faces = vec![0; face_count];
+            }
+            faces[f] = number as u32 + 1;
+            left -= 1;
+        }
+        (faces, said)
     }
 
     /// The markups of an occurrence or its part: each a hidden node with
@@ -381,10 +558,11 @@ impl<'a> Builder<'a> {
                 if m.item_content.biased_index_tessellation == 0 && m.exact_geometry {
                     return self.add_brep(m, structure, parent, appearance, kind, occurrence);
                 }
-                self.add_content(&m.item_content, None, structure, parent, appearance, depth, kind, occurrence)
+                let body = m.exact_geometry.then_some((m.index_topological_context, m.index_body));
+                self.add_content(&m.item_content, None, structure, parent, appearance, depth, kind, occurrence, body)
             }
-            Some(Entity::RiPolyBrepModel(m)) => self.add_content(&m.item_content, None, structure, parent, appearance, depth, kind, occurrence),
-            Some(Entity::RiSet(s)) => self.add_content(&s.item_content, Some(&s.representation_items), structure, parent, appearance, depth, kind, occurrence),
+            Some(Entity::RiPolyBrepModel(m)) => self.add_content(&m.item_content, None, structure, parent, appearance, depth, kind, occurrence, None),
+            Some(Entity::RiSet(s)) => self.add_content(&s.item_content, Some(&s.representation_items), structure, parent, appearance, depth, kind, occurrence, None),
             // Curves, wires, points, planes, coordinate systems: not drawn.
             _ => Ok(()),
         }
@@ -401,10 +579,13 @@ impl<'a> Builder<'a> {
             return Ok(());
         }
         self.apply(&mut appearance, structure, g.biased_index_of_line_style, behavior, true);
-        let local = self.placement(structure, content.biased_index_local_coordinate_system);
+        let Some(local) = self.item_said(&mut appearance, content, structure, kind) else { return Ok(()) };
         let name = self.item_name(content, structure, kind, occurrence);
         let visible = appearance.shown && !appearance.withheld;
         let key = (structure, solid.index_topological_context, solid.index_body);
+        if self.face_override_bodies.contains_key(&key) {
+            self.brep_faces_not_applied = true;
+        }
         if !self.brep_meshes.contains_key(&key) {
             let made = self.cut_body(structure, solid);
             self.brep_meshes.insert(key, made);
@@ -482,15 +663,18 @@ impl<'a> Builder<'a> {
         join(&content.base.base.base.entity_name.name, &format!("{own}{occurrence}"))
     }
 
+    /// An item that shows a tessellation, or a set of items; `body` is the
+    /// topological context and body of a solid's exact geometry, whose
+    /// faces the occurrences above may say something of.
     #[allow(clippy::too_many_arguments)]
-    fn add_content(&mut self, content: &RepresentationItemContent, members: Option<&Vec<RiRepresentationItem>>, structure: usize, parent: usize, mut appearance: Appearance, depth: usize, kind: u32, occurrence: &str) -> Result<()> {
+    fn add_content(&mut self, content: &RepresentationItemContent, members: Option<&Vec<RiRepresentationItem>>, structure: usize, parent: usize, mut appearance: Appearance, depth: usize, kind: u32, occurrence: &str, body: Option<(u32, u32)>) -> Result<()> {
         let g = &content.base.graphics_content;
         let behavior = u32::from(g.behavior_bit_field);
         if behavior & REMOVED != 0 {
             return Ok(());
         }
         self.apply(&mut appearance, structure, g.biased_index_of_line_style, behavior, true);
-        let local = self.placement(structure, content.biased_index_local_coordinate_system);
+        let Some(local) = self.item_said(&mut appearance, content, structure, kind) else { return Ok(()) };
         let name = self.item_name(content, structure, kind, occurrence);
         if let Some(members) = members {
             let node = self.add_node(Node { parent: Some(parent), local, name, mesh: None, materials: Vec::new(), visible: true });
@@ -506,11 +690,18 @@ impl<'a> Builder<'a> {
             return Ok(());
         }
         let index = content.biased_index_tessellation as usize - 1;
-        let data = &self.file.structures[structure];
-        let tess = data.tessellation.tess.get(index).ok_or_else(|| Error::Invalid(format!("an item of the PRC model refers to tessellation {index} that is not there")))?;
+        let file: &'a File = self.file;
+        let tess = file.structures[structure].tessellation.tess.get(index).ok_or_else(|| Error::Invalid(format!("an item of the PRC model refers to tessellation {index} that is not there")))?;
+        // The faces an occurrence says something of have slots of their own.
+        let face_count = match &tess.id {
+            Some(Entity::Tess3d(t)) => t.face_tessellation_data.len(),
+            Some(Entity::Tess3dCompressed(t)) => t.face_count,
+            _ => 0,
+        };
+        let (face_overrides, said) = if self.face_override_bodies.is_empty() { Default::default() } else { self.face_overrides(structure, body, face_count) };
         let slots = match &tess.id {
-            Some(Entity::Tess3d(t)) => mesher::plain_slots(t)?,
-            Some(Entity::Tess3dCompressed(t)) => mesher::compressed_slots(t),
+            Some(Entity::Tess3d(t)) => mesher::plain_slots(t, &face_overrides)?,
+            Some(Entity::Tess3dCompressed(t)) => mesher::compressed_slots(t, &face_overrides),
             _ => {
                 self.add_node(Node { parent: Some(parent), local, name, mesh: None, materials: Vec::new(), visible });
                 return Ok(());
@@ -522,21 +713,29 @@ impl<'a> Builder<'a> {
         let mut of_faces = Vec::with_capacity(slots.len());
         let mut hidden = vec![false; slots.len()];
         for (i, s) in slots.iter().enumerate() {
+            // A face that names no style says nothing of itself: only
+            // the occurrence's word counts.
             let mut a = appearance;
             if s.style != 0 {
                 self.apply(&mut a, structure, s.style, s.behavior, faces_say);
             }
-            if !a.shown && appearance.shown {
+            let mut removed = false;
+            if s.over != 0 {
+                let o = said[s.over as usize - 1];
+                removed = o.behavior & REMOVED != 0;
+                self.apply_override(&mut a, o);
+            }
+            if removed || (!a.shown && appearance.shown) {
                 hidden[i] = true;
             }
             of_faces.push(a);
         }
         let hidden = if hidden.iter().any(|&h| h) { hidden } else { Vec::new() };
-        let key = (structure, index, hidden.clone());
+        let key = (structure, index, hidden.clone(), face_overrides.clone());
         if !self.meshes.contains_key(&key) {
             let made = match &tess.id {
-                Some(Entity::Tess3d(t)) => mesher::plain(t, &hidden),
-                Some(Entity::Tess3dCompressed(t)) => mesher::compressed(t, &hidden),
+                Some(Entity::Tess3d(t)) => mesher::plain(t, &hidden, &face_overrides),
+                Some(Entity::Tess3dCompressed(t)) => mesher::compressed(t, &hidden, &face_overrides),
                 _ => unreachable!("matched above"),
             };
             let entry = match made {
@@ -603,6 +802,18 @@ impl<'a> Builder<'a> {
             a.shown = behavior & SHOW != 0;
             a.show_forced = behavior & (FATHER_HERIT_SHOW | SON_HERIT_SHOW) == FATHER_HERIT_SHOW;
         }
+    }
+
+    /// What an occurrence says of an entity under it, over what the entity
+    /// has: its style applied with the occurrence's behaviour, which then
+    /// holds for what is under the entity, as a father's that is inherited
+    /// would.
+    fn apply_override(&self, a: &mut Appearance, o: EntityOverride) {
+        let color = o.style != 0 && self.has_color(o.structure, o.style) && (!a.color_forced || o.behavior & SON_HERIT_COLOR != 0);
+        let transparency = o.style != 0 && self.has_transparency(o.structure, o.style) && (!a.transparency_forced || o.behavior & SON_HERIT_TRANSPARENCY != 0);
+        self.apply(a, o.structure, o.style, o.behavior, false);
+        a.color_forced |= color;
+        a.transparency_forced |= transparency;
     }
 
     /// A style gives a colour or a material (one naming neither says only
@@ -772,5 +983,370 @@ mod tests {
         // Five zeros, then 0x1234: 0x34 first, then 0x12.
         let bits: String = reference([0; 4], 0, 0x1234).chars().map(|c| format!("{:04b}", c.to_digit(16).unwrap())).collect();
         assert_eq!(bits, concat!("00000", "1", "00110100", "1", "00010010", "0"));
+    }
+
+    // Models made in memory, one feature at a time, as
+    // Caly.Rendering.Scene3D's PrcSceneBuilderTests make theirs.
+    use super::super::FileStructure;
+    use super::super::context::Bits;
+    use super::super::generated::*;
+    use super::super::manual::Tess3dCompressed;
+    use super::super::types::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    const SHOWN: u16 = SHOW as u16;
+    const RED: [f32; 3] = [1.0, 0.0, 0.0];
+    const GREEN: [f32; 3] = [0.0, 1.0, 0.0];
+    const YELLOW: [f32; 3] = [1.0, 1.0, 0.0];
+
+    fn id(n: u32) -> UniqueId {
+        UniqueId { unique_id0: n, unique_id1: n + 1, unique_id2: n + 2, unique_id3: n + 3 }
+    }
+
+    /// Every entity made has an identifier of its own, as in a file.
+    fn next_id() -> u32 {
+        static LAST: AtomicU32 = AtomicU32::new(0);
+        LAST.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn base(name: &str, style: u32, behavior: u16) -> RootPRCBaseWithGraphics {
+        RootPRCBaseWithGraphics {
+            base: ContentPRCRefBase { base: ContentPRCBase { entity_name: Name { name: name.into() } }, unique_id: next_id(), ..Default::default() },
+            graphics_content: GraphicsContent { biased_layer_index: 0, biased_index_of_line_style: style, behavior_bit_field: behavior },
+        }
+    }
+
+    #[derive(Default)]
+    struct Use {
+        part: u32,
+        sons: Vec<u32>,
+        prototype: u32,
+        prototype_in: Option<UniqueId>,
+        references: Vec<MiscEntityReference>,
+    }
+
+    fn occurrence(name: &str, u: Use) -> AsmProductOccurrence {
+        AsmProductOccurrence {
+            base: base(name, 0, SHOWN),
+            references_product_occurrence: ReferencesOfProductOccurrence {
+                biased_index_part: u.part,
+                biased_index_prototype: u.prototype,
+                prototype_in_same_file_structure: FileIdentifier { flag: u.prototype_in.is_none(), unique_id: u.prototype_in.unwrap_or_default() },
+                number_of_child_product_occurrences: u.sons.len() as u32,
+                index_child_occurrence: u.sons,
+                ..Default::default()
+            },
+            product_information: ProductInformation { unit_from_cad_file: true, unit: 1.0, product_information_flags: 0, product_load_status: 3 },
+            entity_reference: u.references,
+            ..Default::default()
+        }
+    }
+
+    fn content(name: &str, tessellation: u32, coordinate_system: u32) -> RepresentationItemContent {
+        RepresentationItemContent { base: base(name, 0, SHOWN), biased_index_local_coordinate_system: coordinate_system, biased_index_tessellation: tessellation }
+    }
+
+    fn solid(name: &str, tessellation: u32, coordinate_system: u32) -> RiRepresentationItem {
+        RiRepresentationItem { data: Some(Entity::RiPolyBrepModel(Box::new(RiPolyBrepModel { item_content: content(name, tessellation, coordinate_system) }))), data_type: PRC_TYPE_RI_PolyBrepModel }
+    }
+
+    /// An item of exact geometry that shows a tessellation: body 1 of
+    /// topological context 1.
+    fn brep_item(name: &str, tessellation: u32) -> RiRepresentationItem {
+        let m = RiBrepModel { item_content: content(name, tessellation, 0), exact_geometry: true, index_topological_context: 1, index_body: 1 };
+        RiRepresentationItem { data: Some(Entity::RiBrepModel(Box::new(m))), data_type: PRC_TYPE_RI_BrepModel }
+    }
+
+    fn part(name: &str, items: Vec<RiRepresentationItem>) -> AsmPartDefinition {
+        AsmPartDefinition { base: base(name, 0, SHOWN), representation_items: items, ..Default::default() }
+    }
+
+    /// A tessellation of one triangle per face; each face may name a style
+    /// and a behaviour.
+    fn mesh(faces: &[(u32, u32)]) -> Tess {
+        let t = Tess3d {
+            tessellation_coordinates: ContentBaseTessData { coordinates: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] },
+            has_faces: true,
+            must_calculate_normals: true,
+            crease_angle: 0.5,
+            triangulated_index_array: faces.iter().flat_map(|_| [0, 3, 6]).collect(),
+            face_tessellation_data: faces.iter().enumerate().map(|(i, &(style, behavior))| TessFace { line_attributes: if style == 0 { vec![] } else { vec![style] }, used_entities_flag: 2, start_triangulated: i as u32 * 6, triangulateddata: vec![1], behavior, ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        Tess { id: Some(Entity::Tess3d(Box::new(t))), id_type: PRC_TYPE_TESS_3D }
+    }
+
+    /// A compressed tessellation of one triangle.
+    fn compressed(style: u16) -> Tess {
+        let t = Tess3dCompressed {
+            has_faces: true,
+            tolerance: 0.5,
+            points: vec![0, 0, 0, 8, 0, 0, 0, 6, 0],
+            edge_status: vec![0],
+            triangle_faces: vec![0],
+            face_count: 1,
+            point_is_reference: Bits::from_words(vec![0], 3),
+            must_recalculate_normals: true,
+            normal_is_reversed: Bits::from_words(vec![0], 1),
+            line_attributes: vec![style],
+            behaviors: vec![1],
+            ..Default::default()
+        };
+        Tess { id: Some(Entity::Tess3dCompressed(Box::new(t))), id_type: PRC_TYPE_TESS_3D_Compressed }
+    }
+
+    fn colour(biased: u32) -> GraphStyle {
+        GraphStyle { is_material: false, biased_color_index: biased, is_transparency: false, transparency: 0 }
+    }
+
+    fn translation(x: f64, y: f64, z: f64) -> RiCoordinateSystem {
+        let transform = Transformation3D { behavior: 1, translation: Vector3D { x, y, z }, ..Default::default() };
+        RiCoordinateSystem { transform: Some(Entity::MiscCartesianTransformation(Box::new(MiscCartesianTransformation { transform }))), transform_type: PRC_TYPE_MISC_CartesianTransformation }
+    }
+
+    #[derive(Default)]
+    struct Holds {
+        parts: Vec<AsmPartDefinition>,
+        tessellations: Vec<Tess>,
+        /// The palette's colours when none: 1 red, 2 green, 3 blue, 4 yellow.
+        styles: Option<Vec<GraphStyle>>,
+        coordinate_systems: Vec<RiCoordinateSystem>,
+    }
+
+    fn structure(n: u32, products: Vec<AsmProductOccurrence>, h: Holds) -> FileStructure {
+        let rgb = |red, green, blue| RgbColor { red, green, blue };
+        let globals = FileStructureInternalGlobalData {
+            colors: vec![rgb(1.0, 0.0, 0.0), rgb(0.0, 1.0, 0.0), rgb(0.0, 0.0, 1.0), rgb(1.0, 1.0, 0.0)],
+            styles: h.styles.unwrap_or_else(|| vec![colour(1), colour(4), colour(7), colour(10)]),
+            ref_coords: h.coordinate_systems,
+            ..Default::default()
+        };
+        let count = products.len() as u32;
+        FileStructure {
+            id: [n, n + 1, n + 2, n + 3],
+            files: Vec::new(),
+            globals,
+            tree: AsmFileStructureTree { parts: h.parts, products, internal_data: AsmFileStructure { index_product_occurrence: count } },
+            tessellation: AsmFileStructureTessellation { tess: if h.tessellations.is_empty() { vec![mesh(&[(0, 0)])] } else { h.tessellations } },
+            exact_geometry: None,
+            exact_geometry_failed: None,
+            extra_geometry: None,
+        }
+    }
+
+    /// The last structure's last occurrence is the root.
+    fn build_of(structures: Vec<FileStructure>) -> Scene {
+        let last = structures.last().expect("a structure");
+        let [a, b, c, d] = last.id;
+        let root = ProductOccurrenceReference { unique_id: UniqueId { unique_id0: a, unique_id1: b, unique_id2: c, unique_id3: d }, root_index: last.tree.products.len() as u32, product_occurrence_is_active: true };
+        let file = File { structures, model: AsmModelFile { units_from_cad_file: true, units_in_mm: 1.0, product_occurrences: vec![root] }, sections: Vec::new() };
+        build(&file).expect("the scene")
+    }
+
+    fn graphics(style: u32, behavior: u16) -> RootPRCBaseWithGraphics {
+        RootPRCBaseWithGraphics { graphics_content: GraphicsContent { biased_layer_index: 0, biased_index_of_line_style: style, behavior_bit_field: behavior }, ..Default::default() }
+    }
+
+    /// What an occurrence says of an item of a part in file structure
+    /// `inside` (its own when none).
+    fn reference_to(item: &RiRepresentationItem, style: u32, behavior: u16, inside: Option<UniqueId>, coordinate_system: u32) -> MiscEntityReference {
+        let unique_id = match &item.data {
+            Some(Entity::RiPolyBrepModel(m)) => m.item_content.base.base.unique_id,
+            Some(Entity::RiBrepModel(m)) => m.item_content.base.base.unique_id,
+            _ => unreachable!(),
+        };
+        let target = MiscReferenceOnPRCBase { type_of_entity: item.data_type, flag: inside.is_none(), different_unique_id: inside.unwrap_or_default(), unique_id };
+        MiscEntityReference {
+            content_entity_reference: ContentEntityReference {
+                base: graphics(style, behavior),
+                index_of_local_coordinate_system: coordinate_system,
+                flag: true,
+                reference_data: Some(Box::new(ReferenceData { data: Some(Entity::MiscReferenceOnPRCBase(Box::new(target))), data_type: PRC_TYPE_MISC_ReferenceOnPRCBase })),
+            },
+        }
+    }
+
+    /// What an occurrence says of face `face` (from 0) of body 1 of
+    /// context 1, or of other topology by `kind`.
+    fn face_reference(face: u32, style: u32, behavior: u16, inside: Option<UniqueId>, kind: u32) -> MiscEntityReference {
+        let data = AdditionalTargetData { flag: inside.is_none(), unique_id: inside.unwrap_or_default(), index_of_topological_index: 1, index_of_body: 1, number_of_indices: 1, indices: vec![face] };
+        let target = MiscReferenceOnTopology { type_of_entity: kind, flag: true, data: Some(Box::new(data)) };
+        MiscEntityReference {
+            content_entity_reference: ContentEntityReference {
+                base: graphics(style, behavior),
+                index_of_local_coordinate_system: 0,
+                flag: true,
+                reference_data: Some(Box::new(ReferenceData { data: Some(Entity::MiscReferenceOnTopology(Box::new(target))), data_type: PRC_TYPE_MISC_ReferenceOnTopology })),
+            },
+        }
+    }
+
+    /// A node's name without its reference.
+    fn plain(name: &str) -> &str {
+        name.split('.').next().unwrap_or(name)
+    }
+
+    fn nodes_named<'s>(scene: &'s Scene, name: &str) -> Vec<(usize, &'s Node)> {
+        scene.nodes.iter().enumerate().filter(|(_, n)| plain(&n.name) == name).collect()
+    }
+
+    fn tree(scene: &Scene) -> Vec<&str> {
+        scene.nodes.iter().map(|n| plain(&n.name)).collect()
+    }
+
+    /// The colours the triangles of the `instance`-th node with a mesh
+    /// are drawn in, with how many triangles each.
+    fn triangle_colours(scene: &Scene, instance: usize) -> String {
+        let node = scene.nodes.iter().filter(|n| n.mesh.is_some()).nth(instance).expect("the node");
+        let mesh = &scene.meshes[node.mesh.expect("a mesh")];
+        let mut colours = std::collections::BTreeMap::new();
+        for p in &mesh.parts {
+            let d = scene.materials[node.materials[p.slot as usize]].diffuse;
+            let name = match d {
+                RED => "red",
+                GREEN => "green",
+                YELLOW => "yellow",
+                [0.75, 0.75, 0.75] => "grey",
+                _ => "other",
+            };
+            *colours.entry(name).or_insert(0) += p.count / 3;
+        }
+        colours.iter().map(|(c, n)| format!("{c}:{n}")).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn an_occurrence_recolours_or_removes_the_items_of_its_part() {
+        // The parts' file structure: style 1 is red there, and the blade's face says red too.
+        let (blade, half_a, half_b) = (solid("blade", 1, 0), solid("half A", 1, 0), solid("half B", 1, 0));
+        let parts = || {
+            structure(50, vec![occurrence("blade definition", Use { part: 1, ..Default::default() }), occurrence("cover definition", Use { part: 2, ..Default::default() })], Holds {
+                parts: vec![part("blade part", vec![blade.clone()]), part("cover part", vec![half_a.clone(), half_b.clone()])],
+                tessellations: vec![mesh(&[(1, SHOW)])],
+                ..Default::default()
+            })
+        };
+        // The assembly's own styles: 1 is green, 2 is yellow.
+        let styles = || Some(vec![colour(4), colour(10)]);
+        let of = |prototype: u32, references: Vec<MiscEntityReference>| Use { prototype, prototype_in: Some(id(50)), references, ..Default::default() };
+        let assembly = structure(
+            60,
+            vec![
+                occurrence("blade 1", of(1, vec![reference_to(&blade, 1, SHOWN | SON_HERIT_COLOR as u16, Some(id(50)), 0)])),
+                occurrence("blade 2", of(1, vec![])),
+                occurrence("cover", of(2, vec![reference_to(&half_a, 0, (FATHER_HERIT_SHOW | REMOVED) as u16, Some(id(50)), 0)])),
+                occurrence("engine", Use { sons: vec![0, 1, 2], ..Default::default() }),
+            ],
+            Holds { styles: styles(), ..Default::default() },
+        );
+        let scene = build_of(vec![parts(), assembly]);
+        // The removed half is gone from that use of the cover only.
+        assert_eq!(tree(&scene), ["engine", "blade 1", "blade", "blade 2", "blade", "cover", "half B"]);
+        // The recoloured blade takes the assembly's green on the item and
+        // over its own face's red; the other blade keeps its red face.
+        let blades = nodes_named(&scene, "blade");
+        assert!(blades[0].1.materials.iter().all(|&m| scene.materials[m].diffuse == GREEN));
+        assert_eq!(scene.materials[blades[1].1.materials[1]].diffuse, RED);
+
+        // Of two occurrences that say something of the same item, the
+        // outer one (the assembly) has the last word.
+        let outer = structure(
+            60,
+            vec![
+                occurrence("blade 1", of(1, vec![reference_to(&blade, 1, SHOWN, Some(id(50)), 0)])),
+                occurrence("engine", Use { sons: vec![0], references: vec![reference_to(&blade, 2, SHOWN, Some(id(50)), 0)], ..Default::default() }),
+            ],
+            Holds { styles: styles(), ..Default::default() },
+        );
+        let scene = build_of(vec![parts(), outer]);
+        assert_eq!(scene.materials[nodes_named(&scene, "blade")[0].1.materials[0]].diffuse, YELLOW);
+    }
+
+    #[test]
+    fn an_occurrence_recolours_or_removes_single_faces_of_its_parts() {
+        // Face 0 of the body says red, faces 1 and 2 nothing.
+        let parts = || {
+            structure(50, vec![occurrence("body definition", Use { part: 1, ..Default::default() })], Holds {
+                parts: vec![part("part", vec![brep_item("body", 1)])],
+                tessellations: vec![mesh(&[(1, SHOW), (0, 0), (0, 0)])],
+                ..Default::default()
+            })
+        };
+        let styles = || Some(vec![colour(4), colour(10)]);
+        let of = |references: Vec<MiscEntityReference>| Use { prototype: 1, prototype_in: Some(id(50)), references, ..Default::default() };
+        let face = |f, style, behavior| face_reference(f, style, behavior, Some(id(50)), PRC_TYPE_TOPO_Face);
+        let assembly = structure(
+            60,
+            vec![
+                occurrence("body 1", of(vec![face(0, 1, SHOWN), face(2, 2, SHOWN)])),
+                occurrence("body 2", of(vec![])),
+                occurrence("body 3", of(vec![face(1, 0, REMOVED as u16)])),
+                occurrence("engine", Use { sons: vec![0, 1, 2], ..Default::default() }),
+            ],
+            Holds { styles: styles(), ..Default::default() },
+        );
+        let scene = build_of(vec![parts(), assembly]);
+        assert_eq!(triangle_colours(&scene, 0), "green:1 grey:1 yellow:1");
+        assert_eq!(triangle_colours(&scene, 1), "grey:2 red:1");
+        assert_eq!(triangle_colours(&scene, 2), "grey:1 red:1");
+        assert!(scene.notes.is_empty(), "{:?}", scene.notes);
+
+        let outer = structure(
+            60,
+            vec![occurrence("body 1", of(vec![face(0, 1, SHOWN)])), occurrence("engine", Use { sons: vec![0], references: vec![face(0, 2, SHOWN)], ..Default::default() })],
+            Holds { styles: styles(), ..Default::default() },
+        );
+        let scene = build_of(vec![parts(), outer]);
+        assert_eq!(triangle_colours(&scene, 0), "grey:2 yellow:1");
+    }
+
+    #[test]
+    fn an_occurrence_recolours_a_face_of_a_compressed_mesh() {
+        let parts = structure(50, vec![occurrence("definition", Use { part: 1, ..Default::default() })], Holds {
+            parts: vec![part("part", vec![brep_item("body", 1)])],
+            tessellations: vec![compressed(1)],
+            ..Default::default()
+        });
+        let references = vec![face_reference(0, 2, SHOWN, Some(id(50)), PRC_TYPE_TOPO_Face)];
+        let assembly = structure(
+            60,
+            vec![occurrence("body 1", Use { prototype: 1, prototype_in: Some(id(50)), references, ..Default::default() }), occurrence("root", Use { sons: vec![0], ..Default::default() })],
+            Holds { styles: Some(vec![colour(4), colour(10)]), ..Default::default() },
+        );
+        let scene = build_of(vec![parts, assembly]);
+        assert_eq!(triangle_colours(&scene, 0), "yellow:1");
+    }
+
+    #[test]
+    fn what_an_occurrence_says_of_other_topology_is_noted_not_applied() {
+        let edge = face_reference(0, 1, SHOWN, None, PRC_TYPE_TOPO_Edge);
+        let scene = build_of(vec![structure(1, vec![occurrence("root", Use { part: 1, references: vec![edge], ..Default::default() })], Holds { parts: vec![part("p", vec![solid("body", 1, 0)])], ..Default::default() })]);
+        assert!(scene.notes.iter().any(|n| n.contains("edges, vertices or faces")), "{:?}", scene.notes);
+    }
+
+    /// An occurrence may place an item of its part elsewhere, by a
+    /// coordinate system of its own file structure (counted from 1), for
+    /// that use of the part only; a style given with it is applied too.
+    #[test]
+    fn an_occurrence_moves_an_item_of_its_part() {
+        let moved = solid("moved", 1, 1);
+        let parts = structure(50, vec![occurrence("definition", Use { part: 1, ..Default::default() })], Holds {
+            parts: vec![part("part", vec![moved.clone()])],
+            coordinate_systems: vec![translation(0.0, 0.0, 7.0)],
+            ..Default::default()
+        });
+        let of = |references| Use { prototype: 1, prototype_in: Some(id(50)), references, ..Default::default() };
+        let assembly = structure(
+            60,
+            vec![occurrence("use 1", of(vec![reference_to(&moved, 1, SHOWN, Some(id(50)), 2)])), occurrence("use 2", of(vec![])), occurrence("root", Use { sons: vec![0, 1], ..Default::default() })],
+            Holds { styles: Some(vec![colour(4)]), coordinate_systems: vec![translation(9.0, 9.0, 9.0), translation(5.0, 0.0, 0.0)], ..Default::default() },
+        );
+        let scene = build_of(vec![parts, assembly]);
+        let world = scene.world_matrices();
+        let instances = nodes_named(&scene, "moved");
+        assert_eq!(instances.len(), 2);
+        let at = |i: usize| [world[i][12], world[i][13], world[i][14]];
+        assert_eq!(at(instances[0].0), [5.0, 0.0, 0.0]);
+        assert_eq!(at(instances[1].0), [0.0, 0.0, 7.0]);
+        assert_eq!(scene.materials[instances[0].1.materials[0]].diffuse, GREEN);
     }
 }
