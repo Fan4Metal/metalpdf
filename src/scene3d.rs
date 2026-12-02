@@ -50,19 +50,37 @@ pub struct Mesh {
     pub normals: Vec<[f32; 3]>,
     /// RGBA a vertex, or empty.
     pub colors: Vec<[u8; 4]>,
-    /// Three a triangle, front counter-clockwise.
+    /// As `primitive` says: three a triangle, front counter-clockwise; two
+    /// a line segment; one a point.
     pub indices: Vec<u32>,
     pub parts: Vec<Part>,
-    /// Two a line segment.
+    pub primitive: Primitive,
+    /// Two a line segment, besides `indices` (a markup's).
     pub lines: Vec<u32>,
     /// Drawn as it is, in its vertex colours, unlit, in every render mode
     /// and without an outline: the notes and dimensions of a model.
     pub overlay: bool,
 }
 
+/// What a mesh's `indices` make. Lines and points (U3D's line and point
+/// sets) have no normals: they are drawn unlit, in their material's
+/// colour, in every render mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Primitive {
+    #[default]
+    Triangles,
+    Lines,
+    Points,
+}
+
 impl Mesh {
     pub fn triangle_count(&self) -> usize {
-        self.indices.len() / 3
+        if self.primitive == Primitive::Triangles { self.indices.len() / 3 } else { 0 }
+    }
+
+    /// Nothing to draw.
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty() && self.lines.is_empty()
     }
 }
 
@@ -205,6 +223,11 @@ impl Scene {
 
     pub fn triangle_count(&self) -> usize {
         self.nodes.iter().filter_map(|n| n.mesh).filter_map(|m| self.meshes.get(m)).map(Mesh::triangle_count).sum()
+    }
+
+    /// Whether no node has anything to draw (triangles, lines or points).
+    pub fn is_empty(&self) -> bool {
+        self.nodes.iter().filter_map(|n| n.mesh).filter_map(|m| self.meshes.get(m)).all(Mesh::is_empty)
     }
 }
 

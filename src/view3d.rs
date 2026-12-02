@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use glow::HasContext;
 
 use crate::pdf3d::{Binding, Projection, View};
-use crate::scene3d::{Mat4, NodeLook, Scene};
+use crate::scene3d::{Mat4, NodeLook, Primitive, Scene};
 
 pub type V3 = [f64; 3];
 
@@ -446,6 +446,8 @@ pub struct Frame {
     pub mode: RenderMode,
     pub background: [f32; 3],
     pub lighting: Lighting,
+    /// Physical pixels a point of the interface: the size of points.
+    pub pixels_per_point: f32,
 }
 
 /// GL objects to delete once the frame that may draw them is painted.
@@ -519,6 +521,8 @@ struct Program {
     ambient_share: Option<glow::UniformLocation>,
     unlit: Option<glow::UniformLocation>,
     whiten: Option<glow::UniformLocation>,
+    point_size: Option<glow::UniformLocation>,
+    round: Option<glow::UniformLocation>,
 }
 
 impl Drop for Renderer {
@@ -549,6 +553,7 @@ layout(location = 2) in vec4 a_color;
 uniform mat4 u_mvp;
 uniform mat4 u_model_view;
 uniform mat3 u_normal_matrix;
+uniform float u_point_size;
 out vec3 v_normal;
 out vec3 v_eye;
 out vec4 v_color;
@@ -557,6 +562,7 @@ void main() {
     v_eye = (u_model_view * vec4(a_position, 1.0)).xyz;
     v_color = a_color;
     gl_Position = u_mvp * vec4(a_position, 1.0);
+    gl_PointSize = u_point_size;
 }
 "#;
 
@@ -579,6 +585,7 @@ uniform vec3 u_light_color[3];
 uniform float u_ambient_share;
 uniform bool u_unlit;
 uniform float u_whiten;
+uniform bool u_round;
 out vec4 o_color;
 vec3 light(vec3 n, vec3 v, vec3 l, vec3 color, vec3 diffuse) {
     float d = max(dot(n, l), 0.0);
@@ -587,6 +594,10 @@ vec3 light(vec3 n, vec3 v, vec3 l, vec3 color, vec3 diffuse) {
     return color * (diffuse * d + u_specular * s);
 }
 void main() {
+    if (u_round) {
+        vec2 d = gl_PointCoord - vec2(0.5);
+        if (dot(d, d) > 0.25) discard;
+    }
     if (u_flat) {
         o_color = u_flat_color;
         return;
@@ -664,6 +675,8 @@ impl Renderer {
                 ambient_share: u("u_ambient_share"),
                 unlit: u("u_unlit"),
                 whiten: u("u_whiten"),
+                point_size: u("u_point_size"),
+                round: u("u_round"),
             })
         }
     }
@@ -716,7 +729,7 @@ impl Renderer {
                     gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
                     Ok(Some((b, list.len() as i32)))
                 };
-                let edges = if mesh.overlay { None } else { index_buffer(gl, &feature_edges(mesh, 45.0))? };
+                let edges = if mesh.overlay || mesh.primitive != Primitive::Triangles { None } else { index_buffer(gl, &feature_edges(mesh, 45.0))? };
                 let lines = index_buffer(gl, &mesh.lines)?;
                 out.push(GpuMesh { vao, buffers, edges, lines });
             }
@@ -836,6 +849,9 @@ impl Renderer {
             let whiten = if illustration { 0.75 } else { 0.0 };
             gl.uniform_1_i32(p.unlit.as_ref(), unlit);
             gl.uniform_1_f32(p.whiten.as_ref(), whiten);
+            gl.uniform_1_f32(p.point_size.as_ref(), (POINT_SIZE * frame.pixels_per_point).max(1.0));
+            gl.uniform_1_i32(p.round.as_ref(), 0);
+            gl.enable(glow::PROGRAM_POINT_SIZE);
             // The surfaces' share of light let through, the outline's colour
             // against the background.
             let see_through = if frame.mode == RenderMode::Transparent { 0.35 } else { 1.0 };
@@ -886,12 +902,38 @@ impl Renderer {
                         gl.uniform_1_f32(p.whiten.as_ref(), whiten);
                         continue;
                     }
+                    let material_of = |slot: u32| node.materials.get(slot as usize).or(node.materials.first()).and_then(|&k| scene.materials.get(k)).copied().unwrap_or_default();
+                    if mesh.primitive != Primitive::Triangles {
+                        // Line and point sets: unlit, in their material's
+                        // colour, in every mode.
+                        let (kind, round) = if mesh.primitive == Primitive::Lines { (glow::LINES, 0) } else { (glow::POINTS, 1) };
+                        gl.uniform_1_i32(p.flat.as_ref(), 0);
+                        gl.uniform_1_i32(p.unlit.as_ref(), 1);
+                        gl.uniform_1_f32(p.whiten.as_ref(), 0.0);
+                        gl.uniform_1_i32(p.round.as_ref(), round);
+                        for part in &mesh.parts {
+                            let material = material_of(part.slot);
+                            let opacity = material.opacity * node_opacity;
+                            if (opacity < 0.999) != (pass == 1) {
+                                continue;
+                            }
+                            gl.uniform_3_f32_slice(p.diffuse.as_ref(), &material.diffuse);
+                            gl.uniform_3_f32_slice(p.emissive.as_ref(), &material.emissive);
+                            gl.uniform_1_f32(p.opacity.as_ref(), opacity);
+                            gl.uniform_1_i32(p.use_colors.as_ref(), i32::from(material.vertex_colors && !mesh.colors.is_empty()));
+                            gl.draw_elements(kind, part.count as i32, glow::UNSIGNED_INT, part.start as i32 * 4);
+                        }
+                        gl.uniform_1_i32(p.round.as_ref(), 0);
+                        gl.uniform_1_i32(p.unlit.as_ref(), unlit);
+                        gl.uniform_1_f32(p.whiten.as_ref(), whiten);
+                        continue;
+                    }
                     if frame.mode != RenderMode::Wireframe {
                         gl.uniform_1_i32(p.flat.as_ref(), 0);
                         gl.enable(glow::POLYGON_OFFSET_FILL);
                         gl.polygon_offset(1.0, 1.0);
                         for part in &mesh.parts {
-                            let material = node.materials.get(part.slot as usize).or(node.materials.first()).and_then(|&k| scene.materials.get(k)).copied().unwrap_or_default();
+                            let material = material_of(part.slot);
                             let opacity = material.opacity * see_through * node_opacity;
                             let transparent = opacity < 0.999;
                             if transparent != (pass == 1) {
@@ -922,6 +964,7 @@ impl Renderer {
             }
             gl.depth_mask(true);
             gl.disable(glow::BLEND);
+            gl.disable(glow::PROGRAM_POINT_SIZE);
             gl.bind_vertex_array(None);
 
             // Into the window, inside egui's clip.
@@ -939,6 +982,9 @@ impl Renderer {
         }
     }
 }
+
+/// How wide a point of a point set is drawn, in points of the interface.
+const POINT_SIZE: f32 = 4.0;
 
 /// The inverse transpose of the upper 3 × 3 of `m`, column-major.
 fn normal_matrix(m: &Mat4) -> [f32; 9] {

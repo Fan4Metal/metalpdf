@@ -191,7 +191,7 @@ pub fn mesh(t: &TessMarkup, colors: &[RgbColor], max_indices: usize) -> Result<M
     if !out.indices.is_empty() || !out.lines.is_empty() {
         let count = out.indices.len() as u32;
         let parts = if count > 0 { vec![Part { start: 0, count, slot: 0 }] } else { Vec::new() };
-        made.mesh = Some(Mesh { normals: vec![[0.0; 3]; out.positions.len()], positions: out.positions, colors: out.colors, indices: out.indices, parts, lines: out.lines, overlay: true });
+        made.mesh = Some(Mesh { normals: vec![[0.0; 3]; out.positions.len()], positions: out.positions, colors: out.colors, indices: out.indices, parts, lines: out.lines, overlay: true, ..Default::default() });
     }
     Ok(made)
 }

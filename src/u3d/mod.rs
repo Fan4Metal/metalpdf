@@ -6,13 +6,15 @@
 //! light and view nodes; a node under several parents appears once a path
 //! from the world), meshes (`mesh.rs`: the base and the progressive
 //! detail), materials through the shaders the shading modifiers name.
+//! Point and line sets (`sets.rs`) become meshes of points and lines.
 //! A port of the parts of Caly.Rendering.Scene3D's U3D reader (C#, MIT)
-//! that the viewer draws; textures, point and line sets, animation, bones
-//! and Acrobat's own compressed mesh (`RHAdobeMeshResource`) are left out
-//! and said in the scene's notes.
+//! that the viewer draws; textures, animation, bones and Acrobat's own
+//! compressed mesh (`RHAdobeMeshResource`) are left out and said in the
+//! scene's notes.
 
 mod bits;
 mod mesh;
+mod sets;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -142,7 +144,8 @@ struct Document {
     meshes: HashMap<String, Declaration>,
     base_meshes: HashMap<String, Block>,
     progressive: HashMap<String, Vec<Block>>,
-    sets: HashSet<String>,
+    sets: HashMap<String, sets::SetDeclaration>,
+    set_blocks: HashMap<String, Vec<Block>>,
     rh_meshes: HashSet<String>,
     skipped: BTreeMap<&'static str, usize>,
 }
@@ -271,12 +274,15 @@ impl Document {
                     self.progressive.entry(r.string()?).or_default().push(block);
                 }
                 POINT_SET_DECLARATION | LINE_SET_DECLARATION => {
-                    self.sets.insert(r.string()?);
+                    let set = sets::declaration(&mut r, block.kind == LINE_SET_DECLARATION)?;
+                    self.sets.insert(set.name.clone(), set);
                 }
                 RH_ADOBE_MESH => {
                     self.rh_meshes.insert(r.string()?);
                 }
-                POINT_SET_CONTINUATION | LINE_SET_CONTINUATION => {}
+                POINT_SET_CONTINUATION | LINE_SET_CONTINUATION => {
+                    self.set_blocks.entry(r.string()?).or_default().push(block);
+                }
                 TEXTURE_DECLARATION | TEXTURE_CONTINUATION => *self.skipped.entry("textures").or_default() += 1,
                 ANIMATION_MODIFIER | MOTION_RESOURCE | BONE_WEIGHT_MODIFIER => *self.skipped.entry("animation").or_default() += 1,
                 FILE_REFERENCE => *self.skipped.entry("references to other files").or_default() += 1,
@@ -421,11 +427,17 @@ impl Document {
             let mut n = Node { parent, local, name: node.name.clone(), mesh: None, materials: Vec::new(), visible: node.kind != NodeKind::Model || node.visibility != 0 };
             if node.kind == NodeKind::Model && !node.resource.is_empty() {
                 let r = node.resource.as_str();
-                if let Some(declaration) = self.meshes.get(r) {
+                let shadings = self.meshes.get(r).map(|m| m.shadings.len()).or_else(|| self.sets.get(r).map(|s| s.shadings.len()));
+                if let Some(shadings) = shadings {
                     let index = match meshes.get(r) {
                         Some(&i) => i,
                         None => {
-                            let i = match self.mesh(data, declaration, contexts) {
+                            let made = match (self.meshes.get(r), self.sets.get(r)) {
+                                (Some(declaration), _) => self.mesh(data, declaration, contexts),
+                                (None, Some(set)) => self.set(data, set, contexts),
+                                (None, None) => Ok(None),
+                            };
+                            let i = match made {
                                 Ok(Some(m)) => {
                                     scene.meshes.push(m);
                                     Some(scene.meshes.len() - 1)
@@ -442,11 +454,9 @@ impl Document {
                     };
                     n.mesh = index;
                     let lists = self.node_shading.get(&node.name).or_else(|| self.resource_shading.get(r));
-                    n.materials = (0..declaration.shadings.len())
+                    n.materials = (0..shadings)
                         .map(|s| lists.and_then(|l| l.get(s)).and_then(|first| first.as_deref()).and_then(|shader| shader_material.get(shader).copied()).unwrap_or(0))
                         .collect();
-                } else if self.sets.contains(r) {
-                    *not_drawn.entry("point and line sets").or_default() += 1;
                 } else if self.rh_meshes.contains(r) {
                     *not_drawn.entry("Acrobat's compressed meshes").or_default() += 1;
                 } else if !missing.iter().any(|m| m == r) {
@@ -484,6 +494,11 @@ impl Document {
         let base = self.base_meshes.get(&declaration.name).map(of);
         let detail: Vec<&[u8]> = self.progressive.get(&declaration.name).map(|v| v.iter().map(of).collect()).unwrap_or_default();
         mesh::build(declaration, base, &detail, contexts, self.no_compression)
+    }
+
+    fn set(&self, data: &[u8], set: &sets::SetDeclaration, contexts: &mut Contexts) -> Result<Option<crate::scene3d::Mesh>> {
+        let blocks: Vec<&[u8]> = self.set_blocks.get(&set.name).map(|v| v.iter().map(|b| &data[b.start..b.start + b.len]).collect()).unwrap_or_default();
+        sets::build(set, &blocks, contexts, self.no_compression)
     }
 
     /// A node that is its own ancestor (9.5.1.2) would make the tree endless.
@@ -608,6 +623,65 @@ mod tests {
         }
         let normals = &detail.meshes[0].normals;
         assert!(normals.iter().all(|n| (n[2].abs() - 1.0).abs() < 1e-3), "{:?}", &normals[..4]);
+    }
+
+    /// The numbers of the first list `key { … }` after `from` in IDTF text.
+    fn idtf_numbers(text: &str, from: usize, key: &str) -> Vec<f64> {
+        let start = from + text[from..].find(key).unwrap();
+        let open = start + text[start..].find('{').unwrap() + 1;
+        let close = open + text[open..].find('}').unwrap();
+        text[open..close].split_whitespace().filter_map(|w| w.parse().ok()).collect()
+    }
+
+    /// The reference converter's line and point sets against the IDTF text
+    /// they were made from, to a hundredth (positions are stored as
+    /// quantised differences from one another).
+    #[test]
+    fn line_and_point_sets_are_those_of_their_source() {
+        use crate::scene3d::Primitive;
+        // Hundredths, so that -0.001 and 0 agree.
+        let place = |p: [f64; 3]| format!("{},{},{}", (p[0] * 100.0).round() as i64, (p[1] * 100.0).round() as i64, (p[2] * 100.0).round() as i64);
+        let segment = |a: String, b: String| if a <= b { format!("{a} - {b}") } else { format!("{b} - {a}") };
+        for (name, lines) in [("lineset", true), ("lineset_grid", true), ("lineset_anim", true), ("pointset", false), ("pointset_anim", false)] {
+            let dir = "u3d-src/u3d-master/Samples/TestScenes";
+            let (Some(data), Some(idtf)) = (sample(&format!("{dir}/{name}.u3d")), sample(&format!("{dir}/{name}.idtf"))) else { continue };
+            let idtf = String::from_utf8_lossy(&idtf);
+            let (set, list) = if lines { ("LINE_SET {", "LINE_POSITION_LIST") } else { ("POINT_SET {", "POINT_POSITION_LIST") };
+            let mut expected = Vec::new();
+            let mut at = 0;
+            while let Some(i) = idtf[at..].find(set) {
+                let start = at + i;
+                let ends = idtf_numbers(&idtf, start, list);
+                let positions = idtf_numbers(&idtf, start, "MODEL_POSITION_LIST");
+                let p = |k: f64| {
+                    let k = k as usize * 3;
+                    place([positions[k], positions[k + 1], positions[k + 2]])
+                };
+                if lines {
+                    expected.extend(ends.chunks(2).map(|e| segment(p(e[0]), p(e[1]))));
+                } else {
+                    expected.extend(ends.iter().map(|&k| p(k)));
+                }
+                at = start + set.len();
+            }
+            let scene = scene_of(&data).unwrap();
+            assert!(!scene.is_empty(), "{name}: {:?}", scene.notes);
+            let mut actual = Vec::new();
+            for m in scene.meshes.iter().filter(|m| m.primitive != Primitive::Triangles) {
+                assert_eq!(m.primitive, if lines { Primitive::Lines } else { Primitive::Points }, "{name}");
+                assert_eq!(m.parts.iter().map(|p| p.count as usize).sum::<usize>(), m.indices.len(), "{name}");
+                let p = |v: u32| place(m.positions[v as usize].map(f64::from));
+                if lines {
+                    actual.extend(m.indices.chunks(2).map(|e| segment(p(e[0]), p(e[1]))));
+                } else {
+                    actual.extend(m.indices.iter().map(|&v| p(v)));
+                }
+            }
+            expected.sort();
+            actual.sort();
+            assert!(!expected.is_empty(), "{name}");
+            assert_eq!(expected, actual, "{name}");
+        }
     }
 
     #[test]

@@ -460,7 +460,7 @@ fn read_scene(ctx: &egui::Context, send: Sender<ArtworkNews>, doc: DocId, index:
                 crate::pdf3d::Format::U3d => crate::u3d::scene_of(&data).map_err(|e| e.to_string())?,
                 crate::pdf3d::Format::Unknown => return Err(tr!("the model is in a format that is not known", "модель в неизвестном формате").to_owned()),
             };
-            if scene.triangle_count() == 0 {
+            if scene.is_empty() {
                 let why = scene.notes.join("; ");
                 return Err(tr!(format!("nothing of the model could be shown ({why})"), format!("из модели ничего не удалось показать ({why})")));
             }
