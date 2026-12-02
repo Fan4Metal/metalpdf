@@ -307,6 +307,37 @@ mod tests {
         assert!(markups.iter().any(|&i| look.visible[i] && scene.nodes[i].name.starts_with("Text.12.")));
     }
 
+    /// The landing gear's section views: each plane cuts parts of the
+    /// views' model, and each view's camera is on the side its normal
+    /// points to, the side cut away.
+    #[test]
+    #[ignore]
+    fn the_section_views_cut_the_gear() {
+        let pdf = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("local/3dpdf-Aero-LandingGear-V03042024.pdf");
+        if !pdf.exists() {
+            return;
+        }
+        let art = crate::pdf3d::find(&pdf).unwrap().remove(0);
+        let data = crate::pdf3d::extract(&pdf, &art).unwrap();
+        let scene = super::scene_of(&data).unwrap();
+        let mut sections = 0;
+        for view in &art.views {
+            let Some(s) = view.sections.first() else { continue };
+            sections += 1;
+            let mut look = scene.own_look();
+            crate::view3d::apply_nodes(&scene, &mut look, view);
+            let started = std::time::Instant::now();
+            let section = crate::view3d::Section::of(s, &scene, &look.visible);
+            let c2w = view.c2w.unwrap();
+            let eye = [c2w[9], c2w[10], c2w[11]].map(f64::from);
+            let side: f64 = (0..3).map(|k| section.normal[k] * (eye[k] - section.point[k])).sum();
+            eprintln!("{:?}: normal {:?}, {} parts cut, {} segments in {:?}, eye {side:.0} from the plane", view.name, section.normal, section.cut.len(), section.lines.len() / 2, started.elapsed());
+            assert!(!section.cut.is_empty() && side > 0.0, "{:?}", view.name);
+            assert!(section.caps && section.intersection == Some([1.0, 0.0, 0.0]) && section.plane.is_none());
+        }
+        assert_eq!(sections, 6);
+    }
+
     /// The compressed bodies of the samples cut into triangles: how many
     /// faces each gives, how many are dropped.
     #[test]

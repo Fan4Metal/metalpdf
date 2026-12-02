@@ -111,6 +111,47 @@ pub struct View {
     /// The nodes are put back as the model has them before `nodes` is
     /// applied (`NR`); else they stay as the view before left them.
     pub reset_nodes: bool,
+    /// The cross sections (`SA`); none when the view has none.
+    pub sections: Vec<CrossSection>,
+}
+
+/// A cross section a view gives (a `3DCrossSection` dictionary, ISO
+/// 32000-2, 13.6.4.6): a plane through `center` cuts away the model on
+/// the side its normal points to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrossSection {
+    /// `C`: a point of the plane, in world space.
+    pub center: [f32; 3],
+    /// `O`: exactly one `None`, the axis the plane starts perpendicular
+    /// to; the others, degrees about their axes, applied in order.
+    pub orientation: [Option<f32>; 3],
+    /// `PV` (PDF 2.0): the plane is drawn, in `PC` at the opacity `PO`.
+    pub plane_visible: bool,
+    pub plane_color: [f32; 3],
+    pub plane_opacity: f32,
+    /// `IV`: where the plane cuts the model is drawn in `IC`.
+    pub intersection_visible: bool,
+    pub intersection_color: [f32; 3],
+    /// `ST` (PDF 2.0): what is cut away is drawn see-through.
+    pub transparent: bool,
+    /// `SC` (PDF 2.0): the cut is filled (section caps).
+    pub caps: bool,
+}
+
+impl Default for CrossSection {
+    fn default() -> CrossSection {
+        CrossSection {
+            center: [0.0; 3],
+            orientation: [None, Some(0.0), Some(0.0)],
+            plane_visible: true,
+            plane_color: [1.0; 3],
+            plane_opacity: 0.5,
+            intersection_visible: false,
+            intersection_color: [0.0, 1.0, 0.0],
+            transparent: false,
+            caps: false,
+        }
+    }
 }
 
 /// What a view says of the nodes of one name (a `3DNode` dictionary);
@@ -459,7 +500,78 @@ fn view_of(reader: &mut Reader, d: &Dict) -> Result<View, Error> {
         nodes.push(ViewNode { name, visible, opacity });
     }
     let reset_nodes = matches!(d.get("NR"), Some(Obj::Bool(true)));
-    Ok(View { name, internal_name, c2w, orbit, projection, background, render_mode, lighting, nodes, reset_nodes })
+    let mut sections = Vec::new();
+    if let Some(sa) = d.get("SA") {
+        let sa = reader.resolve(sa)?;
+        for s in sa.as_array().unwrap_or(&[]) {
+            if let Some(s) = reader.resolve(s)?.as_dict().cloned() {
+                sections.push(section_of(reader, &s)?);
+            }
+        }
+    }
+    Ok(View { name, internal_name, c2w, orbit, projection, background, render_mode, lighting, nodes, reset_nodes, sections })
+}
+
+fn section_of(reader: &mut Reader, d: &Dict) -> Result<CrossSection, Error> {
+    let mut s = CrossSection::default();
+    let mut get = |key: &str| -> Result<Option<Obj>, Error> {
+        match d.get(key) {
+            Some(v) => reader.resolve(v).map(Some),
+            None => Ok(None),
+        }
+    };
+    let number = |o: &Obj| o.as_f64().filter(|v| v.is_finite());
+    if let Some(c) = get("C")?
+        && let Some(c) = c.as_array()
+        && let [x, y, z] = c
+        && let (Some(x), Some(y), Some(z)) = (number(x), number(y), number(z))
+    {
+        s.center = [x as f32, y as f32, z as f32];
+    }
+    // Exactly one null; anything else keeps the default.
+    if let Some(o) = get("O")?
+        && let Some(o) = o.as_array()
+        && o.len() == 3
+    {
+        let values: Vec<Option<f32>> = o.iter().map(|v| number(v).map(|v| v as f32)).collect();
+        let nulls = o.iter().filter(|v| matches!(v, Obj::Null)).count();
+        let others = values.iter().filter(|v| v.is_some()).count();
+        if nulls == 1 && others == 2 {
+            s.orientation = [values[0], values[1], values[2]];
+        }
+    }
+    let flag = |o: Option<Obj>, default: bool| match o {
+        Some(Obj::Bool(b)) => b,
+        _ => default,
+    };
+    s.plane_visible = flag(get("PV")?, s.plane_visible);
+    s.intersection_visible = flag(get("IV")?, s.intersection_visible);
+    s.transparent = flag(get("ST")?, s.transparent);
+    s.caps = flag(get("SC")?, s.caps);
+    if let Some(o) = get("PO")?.as_ref().and_then(number) {
+        s.plane_opacity = o.clamp(0.0, 1.0) as f32;
+    }
+    if let Some(c) = get("PC")?.as_ref().and_then(color_of) {
+        s.plane_color = c;
+    }
+    if let Some(c) = get("IC")?.as_ref().and_then(color_of) {
+        s.intersection_color = c;
+    }
+    Ok(s)
+}
+
+/// A colour as a cross section gives it: a colour space's name, then its
+/// components.
+fn color_of(o: &Obj) -> Option<[f32; 3]> {
+    let a = o.as_array()?;
+    let (space, values) = a.split_first()?;
+    let n: Vec<f32> = values.iter().map(|v| v.as_f64().filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0) as f32)).collect::<Option<_>>()?;
+    match (space.as_name()?, n.as_slice()) {
+        (b"DeviceRGB", &[r, g, b]) => Some([r, g, b]),
+        (b"DeviceGray", &[g]) => Some([g; 3]),
+        (b"DeviceCMYK", &[c, m, y, k]) => Some([(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)]),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -483,7 +595,7 @@ mod tests {
                 b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [8 0 R] >>",
                 &model,
                 b"<< /Type /3DView /XN (Front) /IN (F) /C2W [1 0 0 0 0 1 0 -1 0 0 -10 0] /CO 10 /P << /Subtype /P /FOV 30 /PS /Min >> >>",
-                b"<< /Type /3DView /XN (Iso) /C2W [1 0 0 0 1 0 0 0 1 0 0 -5] /CO 5 /P << /Subtype /O /OS 0.5 /OB /Min >> /BG << /Subtype /SC /C [1 1 1] >> /RM << /Subtype /SolidOutline >> /LS << /Subtype /Headlamp >> /NR true /NA [<< /Type /3DNode /N (Dimension.1.87e5) /V true >> << /N (Body.02) /V false /O 0.5 >> << /V true >>] >>",
+                b"<< /Type /3DView /XN (Iso) /C2W [1 0 0 0 1 0 0 0 1 0 0 -5] /CO 5 /P << /Subtype /O /OS 0.5 /OB /Min >> /BG << /Subtype /SC /C [1 1 1] >> /RM << /Subtype /SolidOutline >> /LS << /Subtype /Headlamp >> /SA [<< /C [1 2 3] /O [0 90 null] /IV true /IC [/DeviceRGB 1 0 0] /PC [/DeviceGray 0.5] /PO 0.25 /PV false /SC true /ST false >> << /O [0 0 0] >>] /NR true /NA [<< /Type /3DNode /N (Dimension.1.87e5) /V true >> << /N (Body.02) /V false /O 0.5 >> << /V true >>] >>",
                 b"<< /Type /Annot /Subtype /3D /Rect [550 750 50 50] /NM (part) /3DD 5 0 R /3DA << /A /PO >> >>",
             ],
             1,
@@ -507,6 +619,25 @@ mod tests {
         assert_eq!(initial.render_mode.as_deref(), Some("SolidOutline"));
         assert_eq!(initial.lighting.as_deref(), Some("Headlamp"));
         assert!(initial.reset_nodes && !a.views[0].reset_nodes);
+        assert_eq!(
+            initial.sections,
+            vec![
+                CrossSection {
+                    center: [1.0, 2.0, 3.0],
+                    orientation: [Some(0.0), Some(90.0), None],
+                    plane_visible: false,
+                    plane_color: [0.5; 3],
+                    plane_opacity: 0.25,
+                    intersection_visible: true,
+                    intersection_color: [1.0, 0.0, 0.0],
+                    transparent: false,
+                    caps: true,
+                },
+                // An orientation without a null is not one: the default's.
+                CrossSection::default(),
+            ]
+        );
+        assert!(a.views[0].sections.is_empty());
         assert_eq!(
             initial.nodes,
             vec![ViewNode { name: "Dimension.1.87e5".into(), visible: Some(true), opacity: None }, ViewNode { name: "Body.02".into(), visible: Some(false), opacity: Some(0.5) }],

@@ -2,8 +2,10 @@
 //! orbit, pan and zoom; the feature edges of the meshes; and the OpenGL
 //! renderer egui calls back while it paints (`egui_glow::CallbackFn`):
 //! the scene drawn into an off-screen multisampled framebuffer with a
-//! depth buffer, the size of the part of the artwork in view, and blitted
-//! into the window inside egui's clip.
+//! depth and stencil buffer, the size of the part of the artwork in view,
+//! and blitted into the window inside egui's clip. A view's cross section
+//! cuts the model in the fragment shader, its cut filled through the
+//! stencil (per part: the parity of the surfaces a pixel's ray crosses).
 //!
 //! PDF cameras (`C2W`) look along their +Z with +Y up and, as files are
 //! written, +X to the viewer's left; the orbit's centre is `CO` along +Z.
@@ -450,6 +452,123 @@ pub struct Frame {
     pub pixels_per_point: f32,
 }
 
+/// A view's cross section as drawn: the model on the side of the plane
+/// its normal points to is cut away.
+#[derive(Debug, Default)]
+pub struct Section {
+    pub normal: V3,
+    pub point: V3,
+    /// The plane drawn: its colour and opacity.
+    pub plane: Option<([f32; 3], f32)>,
+    /// The line where the plane cuts the model drawn, in this colour.
+    pub intersection: Option<[f32; 3]>,
+    /// The cut filled, in the colour of each part.
+    pub caps: bool,
+    /// What is cut away drawn see-through.
+    pub transparent: bool,
+    /// Where the plane cuts the triangles shown: two points a segment, in
+    /// world coordinates.
+    pub lines: Vec<[f32; 3]>,
+    /// The nodes the plane cuts through, ascending.
+    pub cut: Vec<usize>,
+}
+
+/// The opacity of what a cross section cuts away when it is shown
+/// see-through (`ST`).
+const CUT_AWAY_OPACITY: f32 = 0.2;
+
+/// The normal of a cross section's plane: the axis its orientation leaves
+/// null, turned about the other two in their order, right-handed round the
+/// world's axes. The landing gear's six section views each look straight
+/// at their plane from the side so read: from the side cut away.
+pub fn section_normal(orientation: &[Option<f32>; 3]) -> V3 {
+    const AXES: [V3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let start = orientation.iter().position(Option::is_none).unwrap_or(0);
+    let mut n = AXES[start];
+    for (k, angle) in orientation.iter().enumerate() {
+        if k != start
+            && let Some(a) = angle
+        {
+            n = rotate(n, AXES[k], f64::from(*a).to_radians());
+        }
+    }
+    unit(n)
+}
+
+impl Section {
+    /// Cross section `s` of the triangles of `scene` that `visible` shows.
+    pub fn of(s: &crate::pdf3d::CrossSection, scene: &Scene, visible: &[bool]) -> Section {
+        let normal = section_normal(&s.orientation);
+        let point = s.center.map(f64::from);
+        let level = dot(normal, point);
+        let world = scene.world_matrices();
+        let shown = scene.shown_with(visible);
+        let mut lines = Vec::new();
+        let mut cut = Vec::new();
+        for (i, node) in scene.nodes.iter().enumerate() {
+            let (Some(m), true) = (node.mesh, shown[i]) else { continue };
+            let Some(mesh) = scene.meshes.get(m) else { continue };
+            if mesh.overlay || mesh.primitive != Primitive::Triangles {
+                continue;
+            }
+            let points: Vec<V3> = mesh.positions.iter().map(|&p| crate::scene3d::transform_point(&world[i], p).map(f64::from)).collect();
+            let side: Vec<f64> = points.iter().map(|&p| dot(normal, p) - level).collect();
+            let before = lines.len();
+            for t in mesh.indices.as_chunks::<3>().0 {
+                let [a, b, c] = t.map(|k| k as usize);
+                if a >= points.len() || b >= points.len() || c >= points.len() {
+                    continue;
+                }
+                // A corner on the plane counts as kept: a triangle across
+                // it has two sides that cross.
+                let mut ends = [[0.0f32; 3]; 2];
+                let mut found = 0;
+                for (u, v) in [(a, b), (b, c), (c, a)] {
+                    let (su, sv) = (side[u], side[v]);
+                    if (su > 0.0) != (sv > 0.0) {
+                        if found < 2 {
+                            ends[found] = add(points[u], scale(sub(points[v], points[u]), su / (su - sv))).map(|x| x as f32);
+                        }
+                        found += 1;
+                    }
+                }
+                if found == 2 {
+                    lines.extend(ends);
+                }
+            }
+            if lines.len() > before {
+                cut.push(i);
+            }
+        }
+        Section {
+            normal,
+            point,
+            plane: s.plane_visible.then_some((s.plane_color, s.plane_opacity)),
+            intersection: s.intersection_visible.then_some(s.intersection_color),
+            caps: s.caps,
+            transparent: s.transparent,
+            lines,
+            cut,
+        }
+    }
+
+    /// The square on the plane that covers the scene (centre `center`,
+    /// radius `radius`), as two triangles facing `eye`, and its normal.
+    fn square(&self, center: V3, radius: f64, eye: V3) -> ([[f32; 3]; 6], [f32; 3]) {
+        let n = if dot(self.normal, sub(eye, self.point)) >= 0.0 { self.normal } else { scale(self.normal, -1.0) };
+        let middle = sub(center, scale(n, dot(n, sub(center, self.point))));
+        let least = (0..3).min_by(|&a, &b| n[a].abs().total_cmp(&n[b].abs())).unwrap_or(0);
+        let mut axis = [0.0; 3];
+        axis[least] = 1.0;
+        let h = radius.max(1e-6) * 1.5;
+        let u = scale(unit(cross(n, axis)), h);
+        // u × v = n: counter-clockwise seen from where n points.
+        let v = cross(n, u);
+        let at = |su: f64, sv: f64| add(add(middle, scale(u, su)), scale(v, sv)).map(|x| x as f32);
+        ([at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)], n.map(|x| x as f32))
+    }
+}
+
 /// GL objects to delete once the frame that may draw them is painted.
 static GARBAGE: Mutex<Vec<Garbage>> = Mutex::new(Vec::new());
 
@@ -492,6 +611,14 @@ struct Target {
     size: (i32, i32),
 }
 
+/// Vertices drawn as arrays, filled again when they change.
+struct Dynamic {
+    vao: glow::VertexArray,
+    positions: glow::Buffer,
+    normals: glow::Buffer,
+    count: i32,
+}
+
 /// The GL side of one artwork, made in the first callback.
 #[derive(Default)]
 pub struct Renderer {
@@ -499,6 +626,11 @@ pub struct Renderer {
     meshes: Vec<GpuMesh>,
     target: Option<Target>,
     failed: Option<String>,
+    /// A square on a section's plane (its caps, the plane), and the
+    /// section's intersection, uploaded for `lines_of`.
+    quad: Option<Dynamic>,
+    lines: Option<Dynamic>,
+    lines_of: Option<Arc<Section>>,
 }
 
 struct Program {
@@ -523,6 +655,8 @@ struct Program {
     whiten: Option<glow::UniformLocation>,
     point_size: Option<glow::UniformLocation>,
     round: Option<glow::UniformLocation>,
+    clip: Option<glow::UniformLocation>,
+    clip_on: Option<glow::UniformLocation>,
 }
 
 impl Drop for Renderer {
@@ -542,6 +676,11 @@ impl Drop for Renderer {
             garbage.push(Garbage::Framebuffer(t.fbo));
             garbage.push(Garbage::Renderbuffer(t.color));
             garbage.push(Garbage::Renderbuffer(t.depth));
+        }
+        for d in self.quad.take().into_iter().chain(self.lines.take()) {
+            garbage.push(Garbage::VertexArray(d.vao));
+            garbage.push(Garbage::Buffer(d.positions));
+            garbage.push(Garbage::Buffer(d.normals));
         }
     }
 }
@@ -586,6 +725,8 @@ uniform float u_ambient_share;
 uniform bool u_unlit;
 uniform float u_whiten;
 uniform bool u_round;
+uniform vec4 u_clip;
+uniform bool u_clip_on;
 out vec4 o_color;
 vec3 light(vec3 n, vec3 v, vec3 l, vec3 color, vec3 diffuse) {
     float d = max(dot(n, l), 0.0);
@@ -594,6 +735,9 @@ vec3 light(vec3 n, vec3 v, vec3 l, vec3 color, vec3 diffuse) {
     return color * (diffuse * d + u_specular * s);
 }
 void main() {
+    // A cross section: what is on the side of the plane (in eye space)
+    // its normal points to is cut away.
+    if (u_clip_on && dot(u_clip.xyz, v_eye) + u_clip.w > 0.0) discard;
     if (u_round) {
         vec2 d = gl_PointCoord - vec2(0.5);
         if (dot(d, d) > 0.25) discard;
@@ -677,6 +821,8 @@ impl Renderer {
                 whiten: u("u_whiten"),
                 point_size: u("u_point_size"),
                 round: u("u_round"),
+                clip: u("u_clip"),
+                clip_on: u("u_clip_on"),
             })
         }
     }
@@ -737,6 +883,40 @@ impl Renderer {
         Ok(out)
     }
 
+    /// Vertices to be drawn as arrays: positions and normals, no colours.
+    unsafe fn dynamic(gl: &glow::Context) -> Result<Dynamic, String> {
+        unsafe {
+            let vao = gl.create_vertex_array()?;
+            gl.bind_vertex_array(Some(vao));
+            let mut buffers = [None; 2];
+            for (location, b) in buffers.iter_mut().enumerate() {
+                let buffer = gl.create_buffer()?;
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
+                gl.enable_vertex_attrib_array(location as u32);
+                gl.vertex_attrib_pointer_f32(location as u32, 3, glow::FLOAT, false, 0, 0);
+                *b = Some(buffer);
+            }
+            gl.disable_vertex_attrib_array(2);
+            gl.vertex_attrib_4_f32(2, 1.0, 1.0, 1.0, 1.0);
+            gl.bind_vertex_array(None);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            let [Some(positions), Some(normals)] = buffers else { unreachable!("both made") };
+            Ok(Dynamic { vao, positions, normals, count: 0 })
+        }
+    }
+
+    unsafe fn fill(gl: &glow::Context, d: &mut Dynamic, positions: &[[f32; 3]], normal: [f32; 3]) {
+        let floats = |v: &mut dyn Iterator<Item = [f32; 3]>| -> Vec<u8> { v.flat_map(|p| p.into_iter().flat_map(f32::to_le_bytes)).collect() };
+        unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(d.positions));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &floats(&mut positions.iter().copied()), glow::DYNAMIC_DRAW);
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(d.normals));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &floats(&mut std::iter::repeat_n(normal, positions.len())), glow::DYNAMIC_DRAW);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+        }
+        d.count = positions.len() as i32;
+    }
+
     /// A framebuffer of `size` pixels, multisampled.
     unsafe fn target(&mut self, gl: &glow::Context, size: (i32, i32)) -> Result<glow::Framebuffer, String> {
         if let Some(t) = &self.target
@@ -759,8 +939,8 @@ impl Renderer {
             gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(color));
             let depth = gl.create_renderbuffer()?;
             gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
-            gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, samples, glow::DEPTH_COMPONENT24, size.0, size.1);
-            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::RENDERBUFFER, Some(depth));
+            gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, samples, glow::DEPTH24_STENCIL8, size.0, size.1);
+            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_STENCIL_ATTACHMENT, glow::RENDERBUFFER, Some(depth));
             gl.bind_renderbuffer(glow::RENDERBUFFER, None);
             let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
@@ -772,15 +952,17 @@ impl Renderer {
         }
     }
 
-    /// Draws `scene` as `frame` says, its nodes as `look`, into the part
-    /// `shown` of the artwork's rectangle `full` (both in window pixels
-    /// from the bottom left: x, y, width, height), then into the window.
-    pub fn paint(&mut self, gl: &glow::Context, scene: &Scene, look: &NodeLook, frame: &Frame, full: [i32; 4], shown: [i32; 4]) {
+    /// Draws `scene` as `frame` says, its nodes as `look`, cut by
+    /// `section`, into the part `shown` of the artwork's rectangle `full`
+    /// (both in window pixels from the bottom left: x, y, width, height),
+    /// then into the window.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint(&mut self, gl: &glow::Context, scene: &Scene, look: &NodeLook, section: Option<&Arc<Section>>, frame: &Frame, full: [i32; 4], shown: [i32; 4]) {
         if self.failed.is_some() || shown[2] <= 0 || shown[3] <= 0 || full[2] <= 0 || full[3] <= 0 {
             return;
         }
         delete_garbage(gl);
-        if let Err(e) = unsafe { self.paint_inner(gl, scene, look, frame, full, shown) } {
+        if let Err(e) = unsafe { self.paint_inner(gl, scene, look, section, frame, full, shown) } {
             log::warn!("3D view: {e}");
             self.failed = Some(e);
         }
@@ -790,15 +972,20 @@ impl Renderer {
             gl.use_program(None);
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::POLYGON_OFFSET_FILL);
+            gl.disable(glow::STENCIL_TEST);
+            gl.stencil_mask(!0);
             gl.depth_mask(true);
         }
     }
 
-    unsafe fn paint_inner(&mut self, gl: &glow::Context, scene: &Scene, look: &NodeLook, frame: &Frame, full: [i32; 4], shown: [i32; 4]) -> Result<(), String> {
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn paint_inner(&mut self, gl: &glow::Context, scene: &Scene, look: &NodeLook, section: Option<&Arc<Section>>, frame: &Frame, full: [i32; 4], shown: [i32; 4]) -> Result<(), String> {
         unsafe {
             if self.program.is_none() {
                 self.program = Some(Self::compile(gl)?);
                 self.meshes = Self::upload(gl, scene)?;
+                self.quad = Some(Self::dynamic(gl)?);
+                self.lines = Some(Self::dynamic(gl)?);
             }
             let size = (shown[2], shown[3]);
             let fbo = self.target(gl, size)?;
@@ -811,7 +998,9 @@ impl Renderer {
             let bg = frame.background;
             gl.clear_color(bg[0], bg[1], bg[2], 1.0);
             gl.depth_mask(true);
-            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+            gl.stencil_mask(!0);
+            gl.clear_stencil(0);
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
             gl.enable(glow::DEPTH_TEST);
             gl.depth_func(glow::LEQUAL);
             gl.disable(glow::CULL_FACE);
@@ -833,6 +1022,34 @@ impl Renderer {
             let part = sub_view(nx(shown[0]), nx(shown[0] + shown[2]), ny(shown[1]), ny(shown[1] + shown[3]));
             let projection = crate::scene3d::mul(&part, &projection);
             let view = frame.camera.view_matrix();
+            // The section's plane in eye space, its square and its lines.
+            let section_arc = section.filter(|s| s.normal.iter().all(|v| v.is_finite()) && s.point.iter().all(|v| v.is_finite()));
+            let section = section_arc.map(|s| &**s);
+            let clip = section.map(|s| {
+                let nm = normal_matrix(&view);
+                let n: [f32; 3] = std::array::from_fn(|r| (0..3).map(|c| nm[c * 3 + r] * s.normal[c] as f32).sum());
+                let at = crate::scene3d::transform_point(&view, s.point.map(|x| x as f32));
+                [n[0], n[1], n[2], -(n[0] * at[0] + n[1] * at[1] + n[2] * at[2])]
+            });
+            let clipping = i32::from(clip.is_some());
+            let [a, b, c, d] = clip.unwrap_or_default();
+            gl.uniform_4_f32(p.clip.as_ref(), a, b, c, d);
+            gl.uniform_1_i32(p.clip_on.as_ref(), clipping);
+            if let Some(arc) = section_arc {
+                let (square, normal) = arc.square(center, radius, frame.camera.eye());
+                if let Some(q) = self.quad.as_mut() {
+                    Self::fill(gl, q, &square, normal);
+                }
+                if let Some(l) = self.lines.as_mut()
+                    && !self.lines_of.as_ref().is_some_and(|k| Arc::ptr_eq(k, arc))
+                {
+                    Self::fill(gl, l, &arc.lines, [0.0; 3]);
+                    self.lines_of = Some(arc.clone());
+                }
+            }
+            // A section's square and lines lie in world coordinates.
+            let world_mvp = crate::scene3d::mul(&projection, &view);
+            let world_normals = normal_matrix(&view);
             let (ambient_share, lights) = frame.lighting.lights();
             let mut dirs = [0.0f32; 9];
             let mut colors = [0.0f32; 9];
@@ -860,9 +1077,38 @@ impl Renderer {
 
             let world = scene.world_matrices();
             let shown_nodes = scene.shown_with(&look.visible);
+            let set_material = |m: &crate::scene3d::Material, opacity: f32, colors: bool| {
+                gl.uniform_3_f32_slice(p.ambient.as_ref(), &m.ambient);
+                gl.uniform_3_f32_slice(p.diffuse.as_ref(), &m.diffuse);
+                gl.uniform_3_f32_slice(p.specular.as_ref(), &m.specular);
+                gl.uniform_3_f32_slice(p.emissive.as_ref(), &m.emissive);
+                gl.uniform_1_f32(p.opacity.as_ref(), opacity);
+                gl.uniform_1_f32(p.shininess.as_ref(), (32.0 * m.reflectivity).max(1.0));
+                gl.uniform_1_i32(p.use_colors.as_ref(), i32::from(colors));
+            };
+            let set_matrices = |mvp: &Mat4, model_view: &Mat4, normals: &[f32; 9]| {
+                gl.uniform_matrix_4_f32_slice(p.mvp.as_ref(), false, mvp);
+                gl.uniform_matrix_4_f32_slice(p.model_view.as_ref(), false, model_view);
+                gl.uniform_matrix_3_f32_slice(p.normal_matrix.as_ref(), false, normals);
+            };
             // Opaque first, then what lets light through.
             for pass in 0..2 {
                 if pass == 1 {
+                    // The section's intersection, over the opaque surfaces
+                    // and caps it lies on.
+                    if let Some(s) = section
+                        && let Some(color) = s.intersection
+                        && let Some(l) = &self.lines
+                        && l.count > 0
+                    {
+                        set_matrices(&world_mvp, &view, &world_normals);
+                        gl.uniform_1_i32(p.clip_on.as_ref(), 0);
+                        gl.uniform_1_i32(p.flat.as_ref(), 1);
+                        gl.uniform_4_f32(p.flat_color.as_ref(), color[0], color[1], color[2], 1.0);
+                        gl.bind_vertex_array(Some(l.vao));
+                        gl.draw_arrays(glow::LINES, 0, l.count);
+                        gl.uniform_1_i32(p.clip_on.as_ref(), clipping);
+                    }
                     gl.enable(glow::BLEND);
                     gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
                     gl.depth_mask(false);
@@ -872,17 +1118,18 @@ impl Renderer {
                     let (Some(mesh), Some(gpu)) = (scene.meshes.get(m), self.meshes.get(m)) else { continue };
                     let model_view = crate::scene3d::mul(&view, &world[i]);
                     let mvp = crate::scene3d::mul(&projection, &model_view);
-                    gl.uniform_matrix_4_f32_slice(p.mvp.as_ref(), false, &mvp);
-                    gl.uniform_matrix_4_f32_slice(p.model_view.as_ref(), false, &model_view);
-                    gl.uniform_matrix_3_f32_slice(p.normal_matrix.as_ref(), false, &normal_matrix(&model_view));
+                    let normals = normal_matrix(&model_view);
+                    set_matrices(&mvp, &model_view, &normals);
                     gl.bind_vertex_array(Some(gpu.vao));
                     let node_opacity = look.opacity.get(i).copied().unwrap_or(1.0);
                     if mesh.overlay {
                         // A markup: its own colours, unlit, in every mode,
-                        // in front of the surfaces it lies on.
+                        // in front of the surfaces it lies on; not cut, as
+                        // the notes of a section lie on its plane.
                         if (node_opacity < 0.999) != (pass == 1) {
                             continue;
                         }
+                        gl.uniform_1_i32(p.clip_on.as_ref(), 0);
                         gl.uniform_1_i32(p.flat.as_ref(), 0);
                         gl.uniform_1_i32(p.unlit.as_ref(), 1);
                         gl.uniform_1_f32(p.whiten.as_ref(), 0.0);
@@ -900,6 +1147,7 @@ impl Renderer {
                         }
                         gl.uniform_1_i32(p.unlit.as_ref(), unlit);
                         gl.uniform_1_f32(p.whiten.as_ref(), whiten);
+                        gl.uniform_1_i32(p.clip_on.as_ref(), clipping);
                         continue;
                     }
                     let material_of = |slot: u32| node.materials.get(slot as usize).or(node.materials.first()).and_then(|&k| scene.materials.get(k)).copied().unwrap_or_default();
@@ -939,16 +1187,50 @@ impl Renderer {
                             if transparent != (pass == 1) {
                                 continue;
                             }
-                            gl.uniform_3_f32_slice(p.ambient.as_ref(), &material.ambient);
-                            gl.uniform_3_f32_slice(p.diffuse.as_ref(), &material.diffuse);
-                            gl.uniform_3_f32_slice(p.specular.as_ref(), &material.specular);
-                            gl.uniform_3_f32_slice(p.emissive.as_ref(), &material.emissive);
-                            gl.uniform_1_f32(p.opacity.as_ref(), opacity);
-                            gl.uniform_1_f32(p.shininess.as_ref(), (32.0 * material.reflectivity).max(1.0));
-                            gl.uniform_1_i32(p.use_colors.as_ref(), i32::from(material.vertex_colors && !mesh.colors.is_empty()));
+                            set_material(&material, opacity, material.vertex_colors && !mesh.colors.is_empty());
                             gl.draw_elements(glow::TRIANGLES, part.count as i32, glow::UNSIGNED_INT, part.start as i32 * 4);
                         }
                         gl.disable(glow::POLYGON_OFFSET_FILL);
+                        // The cut filled: where the plane is inside the
+                        // part, the parity of the part's surfaces (cut as
+                        // drawn) a pixel's ray crosses is odd, whatever the
+                        // depth; there the square on the plane is drawn in
+                        // the part's colour, behind the lines drawn on it.
+                        if pass == 0
+                            && let Some(s) = section
+                            && s.caps
+                            && s.cut.binary_search(&i).is_ok()
+                            && let Some(cap) = mesh.parts.iter().map(|part| material_of(part.slot)).find(|m| m.opacity * see_through * node_opacity >= 0.999)
+                            && let Some(q) = &self.quad
+                        {
+                            gl.enable(glow::STENCIL_TEST);
+                            gl.stencil_mask(1);
+                            gl.color_mask(false, false, false, false);
+                            gl.depth_mask(false);
+                            gl.disable(glow::DEPTH_TEST);
+                            gl.stencil_func(glow::ALWAYS, 0, 1);
+                            gl.stencil_op(glow::KEEP, glow::KEEP, glow::INVERT);
+                            for part in &mesh.parts {
+                                gl.draw_elements(glow::TRIANGLES, part.count as i32, glow::UNSIGNED_INT, part.start as i32 * 4);
+                            }
+                            gl.color_mask(true, true, true, true);
+                            gl.depth_mask(true);
+                            gl.enable(glow::DEPTH_TEST);
+                            gl.stencil_func(glow::EQUAL, 1, 1);
+                            gl.stencil_op(glow::KEEP, glow::KEEP, glow::KEEP);
+                            gl.uniform_1_i32(p.clip_on.as_ref(), 0);
+                            set_matrices(&world_mvp, &view, &world_normals);
+                            set_material(&cap, 1.0, false);
+                            gl.enable(glow::POLYGON_OFFSET_FILL);
+                            gl.bind_vertex_array(Some(q.vao));
+                            gl.draw_arrays(glow::TRIANGLES, 0, q.count);
+                            gl.disable(glow::POLYGON_OFFSET_FILL);
+                            gl.clear(glow::STENCIL_BUFFER_BIT);
+                            gl.disable(glow::STENCIL_TEST);
+                            gl.uniform_1_i32(p.clip_on.as_ref(), clipping);
+                            set_matrices(&mvp, &model_view, &normals);
+                            gl.bind_vertex_array(Some(gpu.vao));
+                        }
                     }
                     if pass == 0 && matches!(frame.mode, RenderMode::SolidOutline | RenderMode::Illustration | RenderMode::Wireframe)
                         && let Some((edges, count)) = gpu.edges
@@ -960,6 +1242,42 @@ impl Renderer {
                         // The VAO's own index buffer back for the triangles.
                         gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, gpu.buffers.last().copied());
                     }
+                }
+                let Some(s) = section.filter(|_| pass == 1) else { continue };
+                // What the section cuts away, see-through: the other side
+                // of the plane.
+                if s.transparent && frame.mode != RenderMode::Wireframe {
+                    gl.uniform_4_f32(p.clip.as_ref(), -a, -b, -c, -d);
+                    gl.uniform_1_i32(p.flat.as_ref(), 0);
+                    for (i, node) in scene.nodes.iter().enumerate() {
+                        let (Some(m), true) = (node.mesh, shown_nodes[i]) else { continue };
+                        let (Some(mesh), Some(gpu)) = (scene.meshes.get(m), self.meshes.get(m)) else { continue };
+                        if mesh.overlay || mesh.primitive != Primitive::Triangles {
+                            continue;
+                        }
+                        let model_view = crate::scene3d::mul(&view, &world[i]);
+                        set_matrices(&crate::scene3d::mul(&projection, &model_view), &model_view, &normal_matrix(&model_view));
+                        gl.bind_vertex_array(Some(gpu.vao));
+                        let node_opacity = look.opacity.get(i).copied().unwrap_or(1.0);
+                        for part in &mesh.parts {
+                            let material = node.materials.get(part.slot as usize).or(node.materials.first()).and_then(|&k| scene.materials.get(k)).copied().unwrap_or_default();
+                            set_material(&material, material.opacity * see_through * node_opacity * CUT_AWAY_OPACITY, material.vertex_colors && !mesh.colors.is_empty());
+                            gl.draw_elements(glow::TRIANGLES, part.count as i32, glow::UNSIGNED_INT, part.start as i32 * 4);
+                        }
+                    }
+                    gl.uniform_4_f32(p.clip.as_ref(), a, b, c, d);
+                }
+                // The plane, over all.
+                if let Some((color, opacity)) = s.plane
+                    && let Some(q) = &self.quad
+                {
+                    set_matrices(&world_mvp, &view, &world_normals);
+                    gl.uniform_1_i32(p.clip_on.as_ref(), 0);
+                    gl.uniform_1_i32(p.flat.as_ref(), 1);
+                    gl.uniform_4_f32(p.flat_color.as_ref(), color[0], color[1], color[2], opacity);
+                    gl.bind_vertex_array(Some(q.vao));
+                    gl.draw_arrays(glow::TRIANGLES, 0, q.count);
+                    gl.uniform_1_i32(p.clip_on.as_ref(), clipping);
                 }
             }
             gl.depth_mask(true);
@@ -1033,6 +1351,12 @@ pub struct Active {
     pub markups: bool,
     /// `nodes` as drawn: the markups hidden when `markups` is off.
     pub shown: Arc<NodeLook>,
+    /// The cross section of the view chosen (the first it gives), and of
+    /// the initial view.
+    pub cross_section: Option<crate::pdf3d::CrossSection>,
+    pub initial_cross_section: Option<crate::pdf3d::CrossSection>,
+    /// `cross_section` as drawn over the nodes `shown`.
+    pub section: Option<Arc<Section>>,
 }
 
 impl Active {
@@ -1043,11 +1367,16 @@ impl Active {
         self.refresh();
     }
 
-    /// `shown` again, after `nodes` or `markups` changed.
+    /// `shown` and `section` again, after `nodes`, `markups` or
+    /// `cross_section` changed.
     fn refresh(&mut self) {
         self.shown = match (&self.state, self.markups) {
             (State::Ready(scene), false) => Arc::new(scene.without_overlays(&self.nodes)),
             _ => self.nodes.clone(),
+        };
+        self.section = match (&self.state, &self.cross_section) {
+            (State::Ready(scene), Some(s)) => Some(Arc::new(Section::of(s, scene, &self.shown.visible))),
+            _ => None,
         };
     }
 
@@ -1120,6 +1449,9 @@ impl Models {
             initial_nodes: Arc::default(),
             markups: true,
             shown: Arc::default(),
+            cross_section: None,
+            initial_cross_section: None,
+            section: None,
         });
     }
 
@@ -1133,6 +1465,8 @@ impl Models {
         let scene = Arc::new(scene);
         a.nodes = Arc::new(nodes);
         a.initial_nodes = a.nodes.clone();
+        a.cross_section = artwork.initial.as_ref().and_then(|v| v.sections.first().copied());
+        a.initial_cross_section = a.cross_section;
         a.state = State::Ready(scene.clone());
         a.refresh();
         let camera = Camera::of_view(artwork.initial.as_ref(), scene.bounds_with(&a.shown.visible));
@@ -1171,6 +1505,11 @@ impl Models {
             },
         };
         a.nodes = nodes;
+        // Of several sections the first is shown (Acrobat shows one).
+        a.cross_section = match view {
+            Some(v) => v.sections.first().copied(),
+            None => a.initial_cross_section,
+        };
         a.refresh();
         a.camera = Some(camera.unwrap_or_else(|| Camera::of_view(view, scene.bounds_with(&a.shown.visible))));
         match view {
@@ -1242,7 +1581,7 @@ fn identifier_of(name: &str) -> Option<&str> {
 
 /// The egui shape that paints `scene` into `rect` (the artwork's whole
 /// rectangle on screen) when egui paints.
-pub fn paint_callback(rect: egui::Rect, renderer: Shared, scene: Arc<Scene>, look: Arc<NodeLook>, frame: Frame) -> egui::Shape {
+pub fn paint_callback(rect: egui::Rect, renderer: Shared, scene: Arc<Scene>, look: Arc<NodeLook>, section: Option<Arc<Section>>, frame: Frame) -> egui::Shape {
     let callback = eframe::egui_glow::CallbackFn::new(move |info, painter| {
         let v = info.viewport_in_pixels();
         let c = info.clip_rect_in_pixels();
@@ -1257,7 +1596,7 @@ pub fn paint_callback(rect: egui::Rect, renderer: Shared, scene: Arc<Scene>, loo
         }
         let shown = [x0, y0, x1 - x0, y1 - y0];
         let mut r = renderer.lock().unwrap_or_else(|e| e.into_inner());
-        r.paint(painter.gl(), &scene, &look, &frame, full, shown);
+        r.paint(painter.gl(), &scene, &look, section.as_ref(), &frame, full, shown);
     });
     egui::Shape::Callback(egui::PaintCallback { rect, callback: Arc::new(callback) })
 }
@@ -1267,7 +1606,7 @@ mod tests {
     use super::*;
 
     fn view(c2w: [f32; 12], orbit: f32, projection: Projection) -> View {
-        View { name: String::new(), internal_name: None, c2w: Some(c2w), orbit: Some(orbit), projection: Some(projection), background: None, render_mode: None, lighting: None, nodes: Vec::new(), reset_nodes: false }
+        View { name: String::new(), internal_name: None, c2w: Some(c2w), orbit: Some(orbit), projection: Some(projection), background: None, render_mode: None, lighting: None, nodes: Vec::new(), reset_nodes: false, sections: Vec::new() }
     }
 
     #[test]
@@ -1403,6 +1742,9 @@ mod tests {
             initial_nodes: look.clone(),
             markups: true,
             shown: look,
+            cross_section: None,
+            initial_cross_section: None,
+            section: None,
         });
         let mut v = view([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0], 1.0, Projection::Orthographic { scale: 1.0, binding: Binding::Min });
         v.nodes = vec![crate::pdf3d::ViewNode { name: "Note.aa01".into(), visible: Some(true), opacity: None }];
@@ -1415,5 +1757,52 @@ mod tests {
         assert_eq!(models.active[0].shown.visible, vec![true, false], "hidden through the next view");
         models.active[0].set_markups(true);
         assert_eq!(models.active[0].shown.visible, vec![true, true]);
+    }
+
+    fn close(a: V3, b: V3) -> bool {
+        (0..3).all(|k| (a[k] - b[k]).abs() < 1e-9)
+    }
+
+    #[test]
+    fn a_section_plane_starts_on_its_null_axis_and_turns_right_handed() {
+        assert!(close(section_normal(&[None, Some(0.0), Some(0.0)]), [1.0, 0.0, 0.0]), "the default");
+        // The landing gear's: MAIN, FRONT AXLE, REAR AXLE SECTION.
+        assert!(close(section_normal(&[Some(0.0), Some(90.0), None]), [1.0, 0.0, 0.0]));
+        assert!(close(section_normal(&[Some(90.0), Some(0.0), None]), [0.0, -1.0, 0.0]));
+        assert!(close(section_normal(&[Some(0.0), Some(-90.0), None]), [-1.0, 0.0, 0.0]));
+        // In order: about Y first, then Z.
+        assert!(close(section_normal(&[None, Some(90.0), Some(90.0)]), [0.0, 0.0, -1.0]));
+    }
+
+    #[test]
+    fn a_section_cuts_the_triangles_it_crosses() {
+        let p = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]];
+        let faces = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [1, 2, 6, 5], [0, 4, 7, 3]];
+        let indices: Vec<u32> = faces.iter().flat_map(|f| [f[0], f[1], f[2], f[0], f[2], f[3]]).collect();
+        let cube = crate::scene3d::Mesh { positions: p.to_vec(), normals: vec![[0.0; 3]; 8], indices, ..Default::default() };
+        let node = |x: f32| {
+            let mut local = crate::scene3d::IDENTITY;
+            local[12] = x;
+            crate::scene3d::Node { parent: None, local, name: String::new(), mesh: Some(0), materials: vec![0], visible: true }
+        };
+        // One cube across x = 0.5, one beside it.
+        let scene = Scene { meshes: vec![cube], nodes: vec![node(0.0), node(3.0)], ..Default::default() };
+        let s = crate::pdf3d::CrossSection { center: [0.5, 0.0, 0.0], intersection_visible: true, caps: true, plane_visible: false, ..Default::default() };
+        let section = Section::of(&s, &scene, &scene.own_look().visible);
+        assert_eq!(section.cut, vec![0]);
+        assert_eq!(section.plane, None);
+        assert_eq!(section.intersection, Some([0.0, 1.0, 0.0]), "green, as the default");
+        // The square round the cube's middle, at x = 0.5.
+        let length: f64 = section.lines.as_chunks::<2>().0.iter().map(|[a, b]| dot(sub(b.map(f64::from), a.map(f64::from)), sub(b.map(f64::from), a.map(f64::from))).sqrt()).sum();
+        assert!((length - 4.0).abs() < 1e-5, "{length}");
+        assert!(section.lines.iter().all(|p| (p[0] - 0.5).abs() < 1e-6));
+        // The square faces the eye, wound counter-clockwise from there.
+        for eye in [[5.0, 0.5, 0.5], [-5.0, 0.5, 0.5]] {
+            let (square, normal) = section.square([0.5, 0.5, 0.5], 1.0, eye);
+            assert!(f64::from(normal[0]) * (eye[0] - 0.5) > 0.0);
+            let [a, b, c] = [square[0], square[1], square[2]].map(|p| p.map(f64::from));
+            assert!(dot(cross(sub(b, a), sub(c, a)), normal.map(f64::from)) > 0.0);
+            assert!(square.iter().all(|p| (p[0] - 0.5).abs() < 1e-6));
+        }
     }
 }
