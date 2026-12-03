@@ -1,9 +1,15 @@
 //! The About dialog: icon, name, version, a short description, the author,
-//! the homepage, the license, where the settings are kept, the interface
-//! language and the update check. The same in every app of the family.
+//! the homepage, the license and the others' (the Licenses window), where
+//! the settings are kept, the interface language and the update check.
+//! The same in every app of the family.
+//!
+//! Groups parted by lines: who the program is; who made it with one row of
+//! links; where its settings are; the language; the updates. One colour a
+//! role: the text plain, the notes weak, the links as links.
 
 use egui::{Key, TextureHandle, Ui};
 
+use super::licenses::LicensesView;
 use crate::i18n::LangChoice;
 use crate::update::{Status, Updates, release_url, version_of};
 
@@ -13,6 +19,13 @@ const LICENSE: &str = env!("CARGO_PKG_LICENSE");
 const AUTHORS: &str = env!("CARGO_PKG_AUTHORS");
 /// Displayed icon size in points.
 const ICON: f32 = 64.0;
+/// The dialog's width in points: the description should fit on one line
+/// in both languages.
+const WIDTH: f32 = 380.0;
+/// The space between the groups and the lines that part them.
+const GAP: f32 = 8.0;
+/// Between the links of a row.
+const DOT: &str = "·";
 /// Width of the language list, enough for its longest entry.
 const LANG_WIDTH: f32 = 220.0;
 
@@ -24,8 +37,9 @@ pub struct AboutDialog {
     /// Interface language (kept in the settings).
     pub lang: LangChoice,
     icon: Option<TextureHandle>,
-    /// The Licenses window, shown in place of About.
-    licenses: Option<super::licenses::LicensesView>,
+    /// The Licenses window is shown in place of the dialog; closed, it
+    /// gives way to the dialog again.
+    licenses: Option<LicensesView>,
 }
 
 impl AboutDialog {
@@ -41,17 +55,19 @@ impl AboutDialog {
         if !self.open {
             return;
         }
-        let fresh = std::mem::take(&mut self.fresh);
-        if let Some(licenses) = self.licenses.as_mut() {
-            if licenses.show(ctx) {
+        if let Some(view) = &mut self.licenses {
+            if view.show(ctx) {
                 self.licenses = None;
+                // The Esc that closed the licenses must not close About.
+                self.fresh = true;
             }
             return;
         }
-        let mut open_licenses = false;
+        let fresh = std::mem::take(&mut self.fresh);
+        let mut show_licenses = None;
         let icon = super::app_icon(ctx, ICON, &mut self.icon);
         let modal = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
-            ui.set_width(340.0);
+            ui.set_width(WIDTH);
             // The cross in the top right corner, over the centred content
             // (a child Ui takes no room in the layout).
             let corner = egui::Rect::from_min_size(
@@ -64,53 +80,30 @@ impl AboutDialog {
                 ui.image((icon.id(), egui::vec2(ICON, ICON)));
                 ui.add_space(6.0);
                 ui.heading(crate::APP_NAME);
-                ui.label(tr!(format!("Version {}", crate::VERSION), format!("Версия {}", crate::VERSION)));
-                ui.add_space(8.0);
+                ui.weak(tr!(format!("Version {}", crate::VERSION), format!("Версия {}", crate::VERSION)));
+                ui.add_space(GAP);
                 // One sentence, the same as Cargo.toml's description and
                 // the README tagline; the Russian one is written by hand.
-                ui.label(tr!(
-                    "Fast PDF viewer for Windows",
-                    "Быстрый просмотрщик PDF для Windows"
-                ));
-                ui.add_space(8.0);
+                ui.label(tr!("Fast PDF viewer for Windows", "Быстрый просмотрщик PDF для Windows"));
+                part(ui);
                 if !AUTHORS.is_empty() {
                     let authors = AUTHORS.replace(':', ", ");
                     ui.label(tr!(format!("Author: {authors}"), format!("Автор: {authors}")));
+                    ui.add_space(2.0);
                 }
-                if !REPOSITORY.is_empty()
-                    && ui.link(tr!("Homepage", "Сайт проекта")).on_hover_text(REPOSITORY).clicked()
-                    && !crate::win::shell_open(REPOSITORY)
-                {
-                    log::warn!("could not open {REPOSITORY}");
-                }
-                ui.horizontal(|ui| {
-                    // The licence line, with the texts behind a link; centred
-                    // by hand (a horizontal row ignores `vertical_centered`).
-                    let text = tr!(format!("{LICENSE} License"), format!("Лицензия {LICENSE}"));
-                    let link = tr!("Licenses…", "Лицензии…");
-                    let width = ui.fonts_mut(|f| {
-                        f.layout_no_wrap(format!("{text} · {link}"), egui::FontId::proportional(14.0), egui::Color32::WHITE).size().x
-                    });
-                    ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
-                    ui.weak(text);
-                    ui.weak("·");
-                    if ui.link(link).on_hover_text(tr!("PDFium, the libraries and the fonts", "PDFium, библиотеки и шрифты")).clicked() {
-                        open_licenses = true;
+                match links(ui) {
+                    Some(Link::Homepage) => {
+                        if !crate::win::shell_open(REPOSITORY) {
+                            log::warn!("could not open {REPOSITORY}");
+                        }
                     }
-                });
-                let stored = crate::settings::location();
-                let place = ui.weak(if stored.portable {
-                    tr!("Settings: next to the program (portable)", "Настройки: рядом с программой (портативно)")
-                } else {
-                    tr!("Settings: in the user profile", "Настройки: в профиле пользователя")
-                });
-                match &stored.file {
-                    Some(path) => place.on_hover_text(path.display().to_string()),
-                    None => place.on_hover_text(tr!("Settings are not saved", "Настройки не сохраняются")),
-                };
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(4.0);
+                    Some(Link::License) => show_licenses = Some(LicensesView::default()),
+                    Some(Link::ThirdParty) => show_licenses = Some(LicensesView::third_party()),
+                    None => {}
+                }
+                part(ui);
+                settings_place(ui);
+                part(ui);
                 // The label over the list, both centred; a fixed width
                 // keeps the list from jumping when the language changes.
                 ui.weak(tr!("Interface language", "Язык интерфейса"));
@@ -132,26 +125,93 @@ impl AboutDialog {
                     self.lang = choice;
                     crate::i18n::set_lang(choice.resolve());
                 }
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(4.0);
+                part(ui);
                 update_section(ui, updates);
                 ui.add_space(4.0);
             });
             closed
         });
-        if open_licenses {
-            self.licenses = Some(super::licenses::LicensesView::default());
-            return;
-        }
         let closed = modal.inner
             || (!fresh
                 && (ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter))
                     || modal.should_close()));
-        if closed {
+        if show_licenses.is_some() {
+            self.licenses = show_licenses;
+        } else if closed {
             self.open = false;
         }
     }
+}
+
+/// The line between two groups, with room on either side.
+fn part(ui: &mut Ui) {
+    ui.add_space(GAP);
+    ui.separator();
+    ui.add_space(GAP);
+}
+
+/// A link of the dialog's row of links.
+enum Link {
+    Homepage,
+    License,
+    ThirdParty,
+}
+
+/// The homepage, the program's license and the others' on one line,
+/// centred, a dot between them; the one clicked.
+fn links(ui: &mut Ui) -> Option<Link> {
+    let mut items = Vec::new();
+    if !REPOSITORY.is_empty() {
+        items.push((Link::Homepage, tr!("Homepage", "Сайт проекта").to_owned()));
+    }
+    if !LICENSE.is_empty() {
+        items.push((Link::License, tr!(format!("{LICENSE} License"), format!("Лицензия {LICENSE}"))));
+    }
+    items.push((Link::ThirdParty, tr!("Third-party licenses…", "Сторонние лицензии…").to_owned()));
+    // A row is laid out from the left: it is given its own width, which
+    // the centred column then centres.
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = |text: &str| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::WHITE).size().x;
+    let space = ui.spacing().item_spacing.x;
+    let texts: f32 = items.iter().map(|(_, text)| width(text)).sum();
+    let dots = (items.len() - 1) as f32 * (width(DOT) + 2.0 * space);
+    let size = egui::vec2(texts + dots, ui.spacing().interact_size.y);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let mut clicked = None;
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        for (i, (link, text)) in items.into_iter().enumerate() {
+            if i > 0 {
+                ui.weak(DOT);
+            }
+            let response = ui.link(text);
+            let response = match link {
+                Link::Homepage => response.on_hover_text(REPOSITORY),
+                Link::ThirdParty => response.on_hover_text(tr!(
+                    "PDFium, the code of the 3D readers, the libraries and the fonts",
+                    "PDFium, код чтения 3D-моделей, библиотеки и шрифты"
+                )),
+                Link::License => response,
+            };
+            if response.clicked() {
+                clicked = Some(link);
+            }
+        }
+    });
+    clicked
+}
+
+/// Where the settings are kept, weak, the file's path in the tooltip.
+fn settings_place(ui: &mut Ui) {
+    let stored = crate::settings::location();
+    let place = ui.weak(if stored.portable {
+        tr!("Settings are kept next to the program (portable)", "Настройки хранятся рядом с программой (портативно)")
+    } else {
+        tr!("Settings are kept in the user profile", "Настройки хранятся в профиле пользователя")
+    });
+    match &stored.file {
+        Some(path) => place.on_hover_text(path.display().to_string()),
+        None => place.on_hover_text(tr!("Settings are not saved", "Настройки не сохраняются")),
+    };
 }
 
 /// The update check: the start-up option, a button to check now and the
