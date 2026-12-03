@@ -2124,7 +2124,7 @@ impl App {
                     if crate::ui::icon_button(ui, Icon::Up, false, tr!("Previous (Shift+F3)", "Предыдущее (Shift+F3)")).clicked() {
                         tab.find.step(false);
                     }
-                    if crate::ui::icon_button(ui, Icon::Next, false, tr!("Next (F3, Enter)", "Следующее (F3, Enter)")).clicked() {
+                    if crate::ui::icon_button(ui, Icon::Down, false, tr!("Next (F3, Enter)", "Следующее (F3, Enter)")).clicked() {
                         tab.find.step(true);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

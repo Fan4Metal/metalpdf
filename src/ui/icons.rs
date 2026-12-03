@@ -62,8 +62,10 @@ pub enum Icon {
     // Moving about.
     Prev,
     Next,
-    /// The folder above.
+    /// The folder above; the previous match of a search.
     Up,
+    /// The next match of a search: `Up` turned over.
+    Down,
     /// Thumbnails: four squares.
     Gallery,
     /// A list of headings, two of them indented.
@@ -191,6 +193,7 @@ impl Icon {
         Icon::Prev,
         Icon::Next,
         Icon::Up,
+        Icon::Down,
         Icon::Gallery,
         Icon::Contents,
         Icon::List,
@@ -617,9 +620,10 @@ pub fn paint(painter: &Painter, icon: Icon, c: Pos2, size: f32, color: Color32, 
             painter.line_segment([p(-6.0 * s, 0.0), p(5.7 * s, 0.0)], line);
             painter.add(polyline(&[(1.2 * s, -4.5), (6.0 * s, 0.0), (1.2 * s, 4.5)]));
         }
-        Icon::Up => {
-            painter.line_segment([p(0.0, 5.7), p(0.0, -6.0)], line);
-            painter.add(polyline(&[(-4.5, -1.2), (0.0, -6.0), (4.5, -1.2)]));
+        Icon::Up | Icon::Down => {
+            let s = if icon == Icon::Up { 1.0 } else { -1.0 };
+            painter.line_segment([p(0.0, 5.7 * s), p(0.0, -6.0 * s)], line);
+            painter.add(polyline(&[(-4.5, -1.2 * s), (0.0, -6.0 * s), (4.5, -1.2 * s)]));
         }
         Icon::Gallery => {
             for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
