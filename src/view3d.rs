@@ -1323,12 +1323,14 @@ impl Renderer {
                         // part, the parity of the part's surfaces (cut as
                         // drawn) a pixel's ray crosses is odd, whatever the
                         // depth; there the square on the plane is drawn in
-                        // the part's colour, behind the lines drawn on it.
+                        // the colour of the part's largest run of opaque
+                        // triangles (the first is often the faces without a
+                        // style of their own), behind the lines drawn on it.
                         if pass == 0
                             && let Some(s) = section
                             && s.caps
                             && s.cut.binary_search(&i).is_ok()
-                            && let Some(cap) = mesh.parts.iter().map(|part| material_of(part.slot)).find(|m| m.opacity * see_through * node_opacity >= 0.999)
+                            && let Some(cap) = mesh.parts.iter().filter(|part| material_of(part.slot).opacity * see_through * node_opacity >= 0.999).max_by_key(|part| part.count).map(|part| material_of(part.slot))
                             && let Some(q) = &self.quad
                         {
                             gl.enable(glow::STENCIL_TEST);
@@ -1348,7 +1350,8 @@ impl Renderer {
                             gl.stencil_op(glow::KEEP, glow::KEEP, glow::KEEP);
                             gl.uniform_1_i32(p.clip_on.as_ref(), 0);
                             set_matrices(&world_mvp, &view, &world_normals);
-                            set_material(&cap, 1.0, false, false);
+                            // Matte: the square faces the eye, a highlight would cover it.
+                            set_material(&crate::scene3d::Material { specular: [0.0; 3], ..cap }, 1.0, false, false);
                             gl.enable(glow::POLYGON_OFFSET_FILL);
                             gl.bind_vertex_array(Some(q.vao));
                             gl.draw_arrays(glow::TRIANGLES, 0, q.count);
