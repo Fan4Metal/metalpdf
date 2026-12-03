@@ -8,12 +8,13 @@
 //! that wrote the files (every set from its largest member down, each taken
 //! at the moment it takes it), as Caly.Rendering.Scene3D's
 //! `U3DDocument.Progressive` (MIT), of which this is a port. Specular
-//! colours and texture coordinates are read past, their indices kept only
-//! where the neighbourhoods need them.
+//! colours are read past, their indices kept only where the neighbourhoods
+//! need them; of the texture coordinates the first layer's are drawn (all
+//! layers use those, as Caly does).
 
 use super::bits::{Bits, Contexts, STATIC_FULL};
 use super::{Error, Result};
-use crate::scene3d::{Mesh, emit};
+use crate::scene3d::{Mesh, emit_textured};
 
 /// What the faces using one shading description carry a corner besides
 /// position and normal.
@@ -34,6 +35,7 @@ pub struct Declaration {
     /// What a step of a quantised difference is worth.
     pub position_quant: f32,
     pub normal_quant: f32,
+    pub tex_quant: f32,
     pub diffuse_quant: f32,
 }
 
@@ -155,7 +157,7 @@ struct Detail {
     normals: Vec<[f32; 3]>,
     diffuse: Vec<[f32; 4]>,
     specular_count: usize,
-    tex_count: usize,
+    tex: Vec<[f32; 4]>,
     face_position: Vec<i32>,
     face_normal: Vec<i32>,
     face_diffuse: Vec<i32>,
@@ -306,7 +308,14 @@ pub fn build(declaration: &Declaration, base: Option<&[u8]>, progressive: &[&[u8
             (use_colors && shading.diffuse && d >= 0).then(|| mesh.diffuse.get(d as usize).map(|&rgba| pack(rgba))).flatten()
         })
         .collect();
-    let mesh = emit(&points, &normals, &corner_point, &mut corner_normal, &corner_color, &mesh.face_shading, shadings.len().saturating_sub(1), 0.0, use_colors);
+    // The first layer's coordinates, at the corners of faces with layers.
+    let uvs: Vec<[f32; 2]> = mesh.tex.iter().map(|t| [t[0], t[1]]).collect();
+    let corner_uv: Vec<i64> = match mesh.face_tex.first() {
+        Some(tex) if !uvs.is_empty() => (0..tex.len()).map(|c| if shadings[mesh.face_shading[c / 3] as usize].layers > 0 && tex[c] >= 0 && (tex[c] as usize) < uvs.len() { i64::from(tex[c]) } else { -1 }).collect(),
+        _ => Vec::new(),
+    };
+    let corner_uv = if corner_uv.iter().any(|&t| t >= 0) { corner_uv } else { Vec::new() };
+    let mesh = emit_textured(&points, &normals, &corner_point, &mut corner_normal, &corner_color, (&uvs, &corner_uv), &mesh.face_shading, shadings.len().saturating_sub(1), 0.0, use_colors);
     Ok(Some(mesh))
 }
 
@@ -348,11 +357,14 @@ fn read_base(mut r: Bits, mesh: &mut Detail, declaration: &Declaration, layers: 
         r.f32s(&mut v)?;
         mesh.diffuse.push(v);
     }
-    for _ in 0..(specular_count + tex_count) * 4 {
+    for _ in 0..specular_count * 4 {
         r.f32()?;
     }
+    for _ in 0..tex_count {
+        r.f32s(&mut v)?;
+        mesh.tex.push(v);
+    }
     mesh.specular_count = specular_count as usize;
-    mesh.tex_count = tex_count as usize;
     let shadings = &declaration.shadings;
     mesh.add_faces(face_count as usize, layers);
     let context = |count: u64| STATIC_FULL.saturating_add(count.min(u64::from(u32::MAX)) as u32);
@@ -440,10 +452,21 @@ fn update(r: &mut Bits, mesh: &mut Detail, sets: &mut Sets, declaration: &Declar
         }
     }
     let new_tex = r.compressed_u16(NEW_TEX_COORDS_COUNT)? as usize;
-    for _ in 0..new_tex {
-        r.compressed_u8(TEX_COORD_SIGN)?;
-        for k in 0..4 {
-            r.compressed_u32(TEX_COORD_DIFF_MAG_U + k)?;
+    if new_tex > 0 {
+        if mesh.tex.len() + new_tex > MAX_VALUES {
+            return Err(limit(name, "texture coordinates"));
+        }
+        // Predicted from the first layer's, whatever the layer.
+        mesh.values_at(shadings, split, Some(0), &mut sets.values);
+        let predicted = average(&sets.values, &mesh.tex);
+        for _ in 0..new_tex {
+            let signs = r.compressed_u8(TEX_COORD_SIGN)?;
+            let mut value = [0f32; 4];
+            for (k, v) in value.iter_mut().enumerate() {
+                let step = declaration.tex_quant * r.compressed_u32(TEX_COORD_DIFF_MAG_U + k as u32)? as f32;
+                *v = predicted[k] + if signs & (1 << k) != 0 { -step } else { step };
+            }
+            mesh.tex.push(value);
         }
     }
 
@@ -590,7 +613,7 @@ fn update(r: &mut Bits, mesh: &mut Detail, sets: &mut Sets, declaration: &Declar
                 mesh.values_at(shadings, split, Some(layer), &mut sets.values);
                 sets.values.member(index, name)?
             } else if kind == UPDATE_NEW {
-                to_index(index.saturating_add(mesh.tex_count as u32))
+                to_index(index.saturating_add((mesh.tex.len() - new_tex) as u32))
             } else {
                 to_index(index)
             };
@@ -693,7 +716,6 @@ fn update(r: &mut Bits, mesh: &mut Detail, sets: &mut Sets, declaration: &Declar
         }
     }
     mesh.specular_count += new_specular;
-    mesh.tex_count += new_tex;
     if !declaration.exclude_normals {
         normal_updates(r, mesh, sets, declaration)?;
     }

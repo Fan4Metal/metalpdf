@@ -60,6 +60,9 @@ pub struct Mesh {
     /// Drawn as it is, in its vertex colours, unlit, in every render mode
     /// and without an outline: the notes and dimensions of a model.
     pub overlay: bool,
+    /// Texture coordinates a vertex (U to the right, V up from the bottom
+    /// of the image), or empty.
+    pub uvs: Vec<[f32; 2]>,
 }
 
 /// What a mesh's `indices` make. Lines and points (U3D's line and point
@@ -95,6 +98,9 @@ pub struct Material {
     pub reflectivity: f32,
     /// The mesh's vertex colours stand for the diffuse colour.
     pub vertex_colors: bool,
+    /// Textures laid over the lit colour (the highlight added after them),
+    /// in order; they use the mesh's `uvs`.
+    pub layers: [Option<TextureLayer>; MAX_TEXTURE_LAYERS],
 }
 
 impl Default for Material {
@@ -102,8 +108,58 @@ impl Default for Material {
     /// a white highlight about half as bright as the light (what the
     /// exporters' own pictures show; Caly.Rendering.Scene3D's choice).
     fn default() -> Material {
-        Material { ambient: [0.75; 3], diffuse: [0.75; 3], specular: [0.5; 3], emissive: [0.0; 3], opacity: 1.0, reflectivity: 0.3, vertex_colors: false }
+        Material { ambient: [0.75; 3], diffuse: [0.75; 3], specular: [0.5; 3], emissive: [0.0; 3], opacity: 1.0, reflectivity: 0.3, vertex_colors: false, layers: [None; MAX_TEXTURE_LAYERS] }
     }
+}
+
+impl Material {
+    /// Its layers in use.
+    pub fn textures(&self) -> impl Iterator<Item = &TextureLayer> {
+        self.layers.iter().flatten()
+    }
+}
+
+/// Most texture layers a material draws.
+pub const MAX_TEXTURE_LAYERS: usize = 4;
+
+/// How a texture layer is combined with the colour before it (that of the
+/// lit material, or of the layers before), as OpenGL's texture
+/// environments: the texel's colour times its layer's intensity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blend {
+    /// Colour and alpha multiplied.
+    Multiply,
+    /// Colours added, alphas multiplied.
+    Add,
+    /// The texel alone.
+    Replace,
+    /// The colour mixed towards the texel's by a factor, the alpha kept
+    /// (the standards' "blend").
+    Mix,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextureLayer {
+    /// Into `Scene::textures`.
+    pub texture: usize,
+    pub blend: Blend,
+    pub intensity: f32,
+    /// `Mix`'s factor: this, or None for the texel's alpha.
+    pub constant: Option<f32>,
+    /// Repeated along U and V, else the edge's texels stretched.
+    pub repeat: [bool; 2],
+    /// Applied to (u, v, 0, 1).
+    pub transform: Mat4,
+}
+
+/// A decoded image, RGBA8, its rows from the bottom (as V counts).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Texture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    /// Some pixel lets light through.
+    pub alpha: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +186,7 @@ pub struct NodeLook {
 pub struct Scene {
     pub meshes: Vec<Mesh>,
     pub materials: Vec<Material>,
+    pub textures: Vec<Texture>,
     /// Parents before their children.
     pub nodes: Vec<Node>,
     /// Metres a unit of the scene.
@@ -240,6 +297,16 @@ const MAX_NORMALS_PER_POINT: usize = 16;
 /// grouped by slot (`0..=slot_styles`).
 #[allow(clippy::too_many_arguments)]
 pub fn emit(points: &[[f64; 3]], normals: &[[f64; 3]], corner_point: &[u32], corner_normal: &mut [i64], corner_color: &[Option<u32>], triangle_slot: &[u32], slot_styles: usize, crease_angle: f64, any_color: bool) -> Mesh {
+    emit_textured(points, normals, corner_point, corner_normal, corner_color, (&[], &[]), triangle_slot, slot_styles, crease_angle, any_color)
+}
+
+/// `emit`, the corners with texture coordinates besides: `uvs.1` is a
+/// corner's index into `uvs.0` (-1, or past it, none: 0, 0); none at all
+/// when it is empty.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_textured(points: &[[f64; 3]], normals: &[[f64; 3]], corner_point: &[u32], corner_normal: &mut [i64], corner_color: &[Option<u32>], uvs: (&[[f32; 2]], &[i64]), triangle_slot: &[u32], slot_styles: usize, crease_angle: f64, any_color: bool) -> Mesh {
+    let (uv_pool, corner_uv) = uvs;
+    let textured = !corner_uv.is_empty();
     let calculated = if corner_normal.iter().any(|&n| n < 0) { calculate_normals(points, corner_point, corner_normal, normals.len(), crease_angle) } else { Vec::new() };
     let triangle_count = triangle_slot.len();
     let slot_count = slot_styles + 1;
@@ -252,14 +319,15 @@ pub fn emit(points: &[[f64; 3]], normals: &[[f64; 3]], corner_point: &[u32], cor
     }
     let mut cursor: Vec<u32> = slot_start[..slot_count].to_vec();
     let mut indices = vec![0u32; triangle_count * 3];
-    let mut unify: HashMap<(u32, i64, Option<u32>), u32> = HashMap::new();
+    let mut unify: HashMap<(u32, i64, Option<u32>, i64), u32> = HashMap::new();
     let mut mesh = Mesh::default();
     let finite = |v: f64| if v.is_finite() { v as f32 } else { 0.0 };
     for (t, &slot) in triangle_slot.iter().enumerate() {
         let s = slot as usize;
         for k in 0..3 {
             let c = t * 3 + k;
-            let key = (corner_point[c], corner_normal[c], corner_color[c]);
+            let uv = if textured { corner_uv.get(c).copied().unwrap_or(-1) } else { -1 };
+            let key = (corner_point[c], corner_normal[c], corner_color[c], uv);
             let next = mesh.positions.len() as u32;
             let v = *unify.entry(key).or_insert_with(|| {
                 let p = points[corner_point[c] as usize];
@@ -275,6 +343,10 @@ pub fn emit(points: &[[f64; 3]], normals: &[[f64; 3]], corner_point: &[u32], cor
                 if any_color {
                     let rgba = corner_color[c].unwrap_or(0xFFFF_FFFF);
                     mesh.colors.push(rgba.to_le_bytes());
+                }
+                if textured {
+                    let t = usize::try_from(uv).ok().and_then(|i| uv_pool.get(i)).copied().unwrap_or_default();
+                    mesh.uvs.push(t.map(|v| if v.is_finite() { v } else { 0.0 }));
                 }
                 next
             });

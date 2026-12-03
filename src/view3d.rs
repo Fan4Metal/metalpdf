@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use glow::HasContext;
 
 use crate::pdf3d::{Binding, Projection, View};
-use crate::scene3d::{Mat4, NodeLook, Primitive, Scene};
+use crate::scene3d::{Blend, MAX_TEXTURE_LAYERS, Mat4, NodeLook, Primitive, Scene};
 
 pub type V3 = [f64; 3];
 
@@ -578,6 +578,7 @@ enum Garbage {
     Program(glow::Program),
     Framebuffer(glow::Framebuffer),
     Renderbuffer(glow::Renderbuffer),
+    Texture(glow::Texture),
 }
 
 /// Deletes what renderers left: at the start of a frame, and in a callback.
@@ -591,6 +592,7 @@ pub fn delete_garbage(gl: &glow::Context) {
                 Garbage::Program(p) => gl.delete_program(p),
                 Garbage::Framebuffer(f) => gl.delete_framebuffer(f),
                 Garbage::Renderbuffer(r) => gl.delete_renderbuffer(r),
+                Garbage::Texture(t) => gl.delete_texture(t),
             }
         }
     }
@@ -631,6 +633,8 @@ pub struct Renderer {
     quad: Option<Dynamic>,
     lines: Option<Dynamic>,
     lines_of: Option<Arc<Section>>,
+    /// The scene's textures, mipmapped; None for one too large.
+    textures: Vec<Option<glow::Texture>>,
 }
 
 struct Program {
@@ -657,6 +661,12 @@ struct Program {
     round: Option<glow::UniformLocation>,
     clip: Option<glow::UniformLocation>,
     clip_on: Option<glow::UniformLocation>,
+    layers: Option<glow::UniformLocation>,
+    samplers: [Option<glow::UniformLocation>; MAX_TEXTURE_LAYERS],
+    blend: Option<glow::UniformLocation>,
+    intensity: Option<glow::UniformLocation>,
+    constant: Option<glow::UniformLocation>,
+    tex_matrix: Option<glow::UniformLocation>,
 }
 
 impl Drop for Renderer {
@@ -682,6 +692,7 @@ impl Drop for Renderer {
             garbage.push(Garbage::Buffer(d.positions));
             garbage.push(Garbage::Buffer(d.normals));
         }
+        garbage.extend(self.textures.drain(..).flatten().map(Garbage::Texture));
     }
 }
 
@@ -689,6 +700,7 @@ const VERTEX: &str = r#"#version 330 core
 layout(location = 0) in vec3 a_position;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec4 a_color;
+layout(location = 3) in vec2 a_uv;
 uniform mat4 u_mvp;
 uniform mat4 u_model_view;
 uniform mat3 u_normal_matrix;
@@ -696,10 +708,12 @@ uniform float u_point_size;
 out vec3 v_normal;
 out vec3 v_eye;
 out vec4 v_color;
+out vec2 v_uv;
 void main() {
     v_normal = u_normal_matrix * a_normal;
     v_eye = (u_model_view * vec4(a_position, 1.0)).xyz;
     v_color = a_color;
+    v_uv = a_uv;
     gl_Position = u_mvp * vec4(a_position, 1.0);
     gl_PointSize = u_point_size;
 }
@@ -709,6 +723,7 @@ const FRAGMENT: &str = r#"#version 330 core
 in vec3 v_normal;
 in vec3 v_eye;
 in vec4 v_color;
+in vec2 v_uv;
 uniform vec3 u_ambient;
 uniform vec3 u_diffuse;
 uniform vec3 u_specular;
@@ -727,12 +742,30 @@ uniform float u_whiten;
 uniform bool u_round;
 uniform vec4 u_clip;
 uniform bool u_clip_on;
+// Texture layers (scene3d::TextureLayer): blend 0 multiply, 1 add,
+// 2 replace, 3 blend by the constant, or the texel's alpha when it is
+// below 0.
+uniform int u_layers;
+uniform sampler2D u_tex0;
+uniform sampler2D u_tex1;
+uniform sampler2D u_tex2;
+uniform sampler2D u_tex3;
+uniform int u_blend[4];
+uniform float u_intensity[4];
+uniform float u_constant[4];
+uniform mat4 u_tex_matrix[4];
 out vec4 o_color;
-vec3 light(vec3 n, vec3 v, vec3 l, vec3 color, vec3 diffuse) {
-    float d = max(dot(n, l), 0.0);
-    vec3 h = normalize(l + v);
-    float s = d > 0.0 ? pow(max(dot(n, h), 0.0), u_shininess) : 0.0;
-    return color * (diffuse * d + u_specular * s);
+vec2 uv(int i) {
+    return (u_tex_matrix[i] * vec4(v_uv, 0.0, 1.0)).xy;
+}
+vec4 layer(vec4 c, vec4 t, int i) {
+    t.rgb *= u_intensity[i];
+    int b = u_blend[i];
+    if (b == 0) return c * t;
+    if (b == 1) return vec4(c.rgb + t.rgb, c.a * t.a);
+    if (b == 2) return vec4(t.rgb, t.a * u_opacity);
+    float f = u_constant[i] < 0.0 ? t.a : u_constant[i];
+    return vec4(mix(c.rgb, t.rgb, f), c.a);
 }
 void main() {
     // A cross section: what is on the side of the plane (in eye space)
@@ -749,6 +782,8 @@ void main() {
     vec3 diffuse = u_use_colors ? v_color.rgb : u_diffuse;
     float alpha = u_opacity * (u_use_colors ? v_color.a : 1.0);
     vec3 c;
+    // The highlight, added after the textures.
+    vec3 highlight = vec3(0.0);
     if (u_unlit) {
         c = diffuse + u_emissive;
     } else {
@@ -759,10 +794,19 @@ void main() {
         vec3 v = normalize(-v_eye);
         c = u_emissive + u_ambient * u_ambient_share;
         for (int i = 0; i < u_lights; i++) {
-            c += light(n, v, u_light_dir[i], u_light_color[i], diffuse);
+            vec3 l = u_light_dir[i];
+            float d = max(dot(n, l), 0.0);
+            float s = d > 0.0 ? pow(max(dot(n, normalize(l + v)), 0.0), u_shininess) : 0.0;
+            c += u_light_color[i] * diffuse * d;
+            highlight += u_light_color[i] * u_specular * s;
         }
     }
-    o_color = vec4(mix(c, vec3(1.0), u_whiten), alpha);
+    vec4 r = vec4(c, alpha);
+    if (u_layers > 0) r = layer(r, texture(u_tex0, uv(0)), 0);
+    if (u_layers > 1) r = layer(r, texture(u_tex1, uv(1)), 1);
+    if (u_layers > 2) r = layer(r, texture(u_tex2, uv(2)), 2);
+    if (u_layers > 3) r = layer(r, texture(u_tex3, uv(3)), 3);
+    o_color = vec4(mix(r.rgb + highlight, vec3(1.0), u_whiten), r.a);
 }
 "#;
 
@@ -823,6 +867,12 @@ impl Renderer {
                 round: u("u_round"),
                 clip: u("u_clip"),
                 clip_on: u("u_clip_on"),
+                layers: u("u_layers"),
+                samplers: std::array::from_fn(|i| u(&format!("u_tex{i}"))),
+                blend: u("u_blend"),
+                intensity: u("u_intensity"),
+                constant: u("u_constant"),
+                tex_matrix: u("u_tex_matrix"),
             })
         }
     }
@@ -854,6 +904,13 @@ impl Renderer {
                     gl.disable_vertex_attrib_array(2);
                     gl.vertex_attrib_4_f32(2, 1.0, 1.0, 1.0, 1.0);
                 }
+                if mesh.uvs.len() == mesh.positions.len() && !mesh.uvs.is_empty() {
+                    let bytes: Vec<u8> = mesh.uvs.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+                    buffers.push(attribute(gl, 3, &bytes, 2, glow::FLOAT, false)?);
+                } else {
+                    gl.disable_vertex_attrib_array(3);
+                    gl.vertex_attrib_4_f32(3, 0.0, 0.0, 0.0, 1.0);
+                }
                 let ebo = gl.create_buffer()?;
                 gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
                 let indices: Vec<u8> = mesh.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
@@ -883,6 +940,34 @@ impl Renderer {
         Ok(out)
     }
 
+    /// The scene's textures with their mipmaps; one larger than the GL
+    /// allows is left out (drawn without it).
+    unsafe fn upload_textures(gl: &glow::Context, scene: &Scene) -> Result<Vec<Option<glow::Texture>>, String> {
+        let mut out = Vec::with_capacity(scene.textures.len());
+        unsafe {
+            let max = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(64) as u32;
+            gl.active_texture(glow::TEXTURE0);
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+            gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+            for t in &scene.textures {
+                if t.width == 0 || t.height == 0 || t.width > max || t.height > max || t.rgba.len() != t.width as usize * t.height as usize * 4 {
+                    log::warn!("3D view: a texture of {} x {} is not drawn", t.width, t.height);
+                    out.push(None);
+                    continue;
+                }
+                let texture = gl.create_texture()?;
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, t.width as i32, t.height as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&t.rgba)));
+                gl.generate_mipmap(glow::TEXTURE_2D);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+                out.push(Some(texture));
+            }
+            gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+        Ok(out)
+    }
+
     /// Vertices to be drawn as arrays: positions and normals, no colours.
     unsafe fn dynamic(gl: &glow::Context) -> Result<Dynamic, String> {
         unsafe {
@@ -898,6 +983,8 @@ impl Renderer {
             }
             gl.disable_vertex_attrib_array(2);
             gl.vertex_attrib_4_f32(2, 1.0, 1.0, 1.0, 1.0);
+            gl.disable_vertex_attrib_array(3);
+            gl.vertex_attrib_4_f32(3, 0.0, 0.0, 0.0, 1.0);
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
             let [Some(positions), Some(normals)] = buffers else { unreachable!("both made") };
@@ -984,6 +1071,7 @@ impl Renderer {
             if self.program.is_none() {
                 self.program = Some(Self::compile(gl)?);
                 self.meshes = Self::upload(gl, scene)?;
+                self.textures = Self::upload_textures(gl, scene)?;
                 self.quad = Some(Self::dynamic(gl)?);
                 self.lines = Some(Self::dynamic(gl)?);
             }
@@ -1005,6 +1093,10 @@ impl Renderer {
             gl.depth_func(glow::LEQUAL);
             gl.disable(glow::CULL_FACE);
             gl.use_program(Some(p.program));
+            for (unit, sampler) in p.samplers.iter().enumerate() {
+                gl.uniform_1_i32(sampler.as_ref(), unit as i32);
+            }
+            gl.uniform_1_i32(p.layers.as_ref(), 0);
 
             // The projection of the whole artwork, then the part shown.
             let aspect = f64::from(full[2]) / f64::from(full[3]);
@@ -1077,7 +1169,10 @@ impl Renderer {
 
             let world = scene.world_matrices();
             let shown_nodes = scene.shown_with(&look.visible);
-            let set_material = |m: &crate::scene3d::Material, opacity: f32, colors: bool| {
+            let textures = &self.textures;
+            // A material, its textures bound when `textured` (the mesh has
+            // texture coordinates).
+            let set_material = |m: &crate::scene3d::Material, opacity: f32, colors: bool, textured: bool| {
                 gl.uniform_3_f32_slice(p.ambient.as_ref(), &m.ambient);
                 gl.uniform_3_f32_slice(p.diffuse.as_ref(), &m.diffuse);
                 gl.uniform_3_f32_slice(p.specular.as_ref(), &m.specular);
@@ -1085,7 +1180,37 @@ impl Renderer {
                 gl.uniform_1_f32(p.opacity.as_ref(), opacity);
                 gl.uniform_1_f32(p.shininess.as_ref(), (32.0 * m.reflectivity).max(1.0));
                 gl.uniform_1_i32(p.use_colors.as_ref(), i32::from(colors));
+                let mut count = 0;
+                let (mut blend, mut intensity, mut constant, mut matrices) = ([0i32; MAX_TEXTURE_LAYERS], [1f32; MAX_TEXTURE_LAYERS], [0f32; MAX_TEXTURE_LAYERS], [0f32; MAX_TEXTURE_LAYERS * 16]);
+                for l in m.textures().filter(|_| textured) {
+                    let Some(Some(texture)) = textures.get(l.texture) else { continue };
+                    gl.active_texture(glow::TEXTURE0 + count as u32);
+                    gl.bind_texture(glow::TEXTURE_2D, Some(*texture));
+                    let wrap = |on: bool| if on { glow::REPEAT } else { glow::CLAMP_TO_EDGE } as i32;
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, wrap(l.repeat[0]));
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, wrap(l.repeat[1]));
+                    blend[count] = match l.blend {
+                        Blend::Multiply => 0,
+                        Blend::Add => 1,
+                        Blend::Replace => 2,
+                        Blend::Mix => 3,
+                    };
+                    intensity[count] = l.intensity;
+                    constant[count] = l.constant.unwrap_or(-1.0);
+                    matrices[count * 16..count * 16 + 16].copy_from_slice(&l.transform);
+                    count += 1;
+                }
+                gl.active_texture(glow::TEXTURE0);
+                gl.uniform_1_i32(p.layers.as_ref(), count as i32);
+                if count > 0 {
+                    gl.uniform_1_i32_slice(p.blend.as_ref(), &blend);
+                    gl.uniform_1_f32_slice(p.intensity.as_ref(), &intensity);
+                    gl.uniform_1_f32_slice(p.constant.as_ref(), &constant);
+                    gl.uniform_matrix_4_f32_slice(p.tex_matrix.as_ref(), false, &matrices);
+                }
             };
+            // Whether a material's textures let light through where they are drawn.
+            let see_through_textures = |m: &crate::scene3d::Material, textured: bool| textured && m.textures().any(|l| l.blend != Blend::Mix && textures.get(l.texture).is_some_and(Option::is_some) && scene.textures.get(l.texture).is_some_and(|t| t.alpha));
             let set_matrices = |mvp: &Mat4, model_view: &Mat4, normals: &[f32; 9]| {
                 gl.uniform_matrix_4_f32_slice(p.mvp.as_ref(), false, mvp);
                 gl.uniform_matrix_4_f32_slice(p.model_view.as_ref(), false, model_view);
@@ -1131,6 +1256,7 @@ impl Renderer {
                         }
                         gl.uniform_1_i32(p.clip_on.as_ref(), 0);
                         gl.uniform_1_i32(p.flat.as_ref(), 0);
+                        gl.uniform_1_i32(p.layers.as_ref(), 0);
                         gl.uniform_1_i32(p.unlit.as_ref(), 1);
                         gl.uniform_1_f32(p.whiten.as_ref(), 0.0);
                         gl.uniform_3_f32_slice(p.diffuse.as_ref(), &[0.0; 3]);
@@ -1156,6 +1282,7 @@ impl Renderer {
                         // colour, in every mode.
                         let (kind, round) = if mesh.primitive == Primitive::Lines { (glow::LINES, 0) } else { (glow::POINTS, 1) };
                         gl.uniform_1_i32(p.flat.as_ref(), 0);
+                        gl.uniform_1_i32(p.layers.as_ref(), 0);
                         gl.uniform_1_i32(p.unlit.as_ref(), 1);
                         gl.uniform_1_f32(p.whiten.as_ref(), 0.0);
                         gl.uniform_1_i32(p.round.as_ref(), round);
@@ -1180,14 +1307,15 @@ impl Renderer {
                         gl.uniform_1_i32(p.flat.as_ref(), 0);
                         gl.enable(glow::POLYGON_OFFSET_FILL);
                         gl.polygon_offset(1.0, 1.0);
+                        let textured = !mesh.uvs.is_empty();
                         for part in &mesh.parts {
                             let material = material_of(part.slot);
                             let opacity = material.opacity * see_through * node_opacity;
-                            let transparent = opacity < 0.999;
+                            let transparent = opacity < 0.999 || see_through_textures(&material, textured);
                             if transparent != (pass == 1) {
                                 continue;
                             }
-                            set_material(&material, opacity, material.vertex_colors && !mesh.colors.is_empty());
+                            set_material(&material, opacity, material.vertex_colors && !mesh.colors.is_empty(), textured);
                             gl.draw_elements(glow::TRIANGLES, part.count as i32, glow::UNSIGNED_INT, part.start as i32 * 4);
                         }
                         gl.disable(glow::POLYGON_OFFSET_FILL);
@@ -1220,7 +1348,7 @@ impl Renderer {
                             gl.stencil_op(glow::KEEP, glow::KEEP, glow::KEEP);
                             gl.uniform_1_i32(p.clip_on.as_ref(), 0);
                             set_matrices(&world_mvp, &view, &world_normals);
-                            set_material(&cap, 1.0, false);
+                            set_material(&cap, 1.0, false, false);
                             gl.enable(glow::POLYGON_OFFSET_FILL);
                             gl.bind_vertex_array(Some(q.vao));
                             gl.draw_arrays(glow::TRIANGLES, 0, q.count);
@@ -1261,7 +1389,7 @@ impl Renderer {
                         let node_opacity = look.opacity.get(i).copied().unwrap_or(1.0);
                         for part in &mesh.parts {
                             let material = node.materials.get(part.slot as usize).or(node.materials.first()).and_then(|&k| scene.materials.get(k)).copied().unwrap_or_default();
-                            set_material(&material, material.opacity * see_through * node_opacity * CUT_AWAY_OPACITY, material.vertex_colors && !mesh.colors.is_empty());
+                            set_material(&material, material.opacity * see_through * node_opacity * CUT_AWAY_OPACITY, material.vertex_colors && !mesh.colors.is_empty(), !mesh.uvs.is_empty());
                             gl.draw_elements(glow::TRIANGLES, part.count as i32, glow::UNSIGNED_INT, part.start as i32 * 4);
                         }
                     }
@@ -1284,6 +1412,11 @@ impl Renderer {
             gl.disable(glow::BLEND);
             gl.disable(glow::PROGRAM_POINT_SIZE);
             gl.bind_vertex_array(None);
+            for unit in 0..MAX_TEXTURE_LAYERS as u32 {
+                gl.active_texture(glow::TEXTURE0 + unit);
+                gl.bind_texture(glow::TEXTURE_2D, None);
+            }
+            gl.active_texture(glow::TEXTURE0);
 
             // Into the window, inside egui's clip.
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));

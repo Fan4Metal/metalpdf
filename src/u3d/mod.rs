@@ -7,10 +7,12 @@
 //! from the world), meshes (`mesh.rs`: the base and the progressive
 //! detail), materials through the shaders the shading modifiers name.
 //! Point and line sets (`sets.rs`) become meshes of points and lines.
+//! Textures are decoded (`picture.rs`) and composed from their images;
+//! the shaders' layers name them.
 //! A port of the parts of Caly.Rendering.Scene3D's U3D reader (C#, MIT)
-//! that the viewer draws; textures, animation, bones and Acrobat's own
-//! compressed mesh (`RHAdobeMeshResource`) are left out and said in the
-//! scene's notes.
+//! that the viewer draws; animation, bones and Acrobat's own compressed
+//! mesh (`RHAdobeMeshResource`) are left out and said in the scene's
+//! notes.
 
 mod bits;
 mod mesh;
@@ -22,7 +24,7 @@ use std::fmt;
 use bits::{Bits, Contexts};
 use mesh::{Declaration, Shading};
 
-use crate::scene3d::{IDENTITY, Mat4, Material, Node, Scene};
+use crate::scene3d::{Blend, IDENTITY, MAX_TEXTURE_LAYERS, Mat4, Material, Node, Scene, TextureLayer};
 
 #[derive(Debug)]
 pub enum Error {
@@ -123,8 +125,56 @@ struct MaterialResource {
 struct Shader {
     material: String,
     vertex_colors: bool,
-    textured: bool,
+    /// The texture each layer names, and how it is laid.
+    layers: Vec<(String, LayerDeclaration)>,
 }
+
+/// A texture layer of a lit texture shader (9.8.3.10).
+#[derive(Clone, Copy, Debug)]
+struct LayerDeclaration {
+    intensity: f32,
+    blend: u8,
+    /// 0 the texel's alpha, 1 `constant`.
+    source: u8,
+    constant: f32,
+    /// 0 the mesh's texture coordinates; 1–4 made from the geometry.
+    mode: u8,
+    transform: Mat4,
+    /// Bit 0 along U, bit 1 along V.
+    repeat: u8,
+}
+
+/// A texture as declared (9.8.5.1): its kind (which channels it has) and
+/// its images, each giving some of them.
+#[derive(Debug)]
+struct TextureDeclaration {
+    kind: u8,
+    images: Vec<ImageDeclaration>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ImageDeclaration {
+    /// 1 JPEG, 2 PNG, 3 JPEG 2000, 4 TIFF.
+    compression: u8,
+    /// Which channels it gives: 0x01 alpha, 0x02 blue, 0x04 green, 0x08
+    /// red, 0x10 luminance.
+    channels: u8,
+    /// In another file, never fetched.
+    external: bool,
+}
+
+const TEXTURE_ALPHA: u8 = 0x01;
+const TEXTURE_RGB: u8 = 0x0E;
+const TEXTURE_RGBA: u8 = 0x0F;
+const TEXTURE_LUMINANCE: u8 = 0x10;
+const TEXTURE_LUMINANCE_ALPHA: u8 = 0x11;
+const CHANNEL_ALPHA: u8 = 0x01;
+const CHANNEL_BLUE: u8 = 0x02;
+const CHANNEL_GREEN: u8 = 0x04;
+const CHANNEL_RED: u8 = 0x08;
+const CHANNEL_LUMINANCE: u8 = 0x10;
+/// Most bytes of pictures a file may hold.
+const MAX_TEXTURE_BYTES: usize = 512 << 20;
 
 /// What the blocks declare, by name; a later declaration replaces an
 /// earlier one.
@@ -147,6 +197,11 @@ struct Document {
     sets: HashMap<String, sets::SetDeclaration>,
     set_blocks: HashMap<String, Vec<Block>>,
     rh_meshes: HashSet<String>,
+    textures: HashMap<String, TextureDeclaration>,
+    /// The data of the textures' images (9.8.5.2): the texture's name, the
+    /// image's number, where in the file; an image's in file order.
+    texture_chunks: Vec<(String, u32, usize, usize)>,
+    texture_bytes: usize,
     skipped: BTreeMap<&'static str, usize>,
 }
 
@@ -159,6 +214,87 @@ pub fn scene_of(data: &[u8]) -> Result<Scene> {
     walk(data, 0, data.len(), 0, &mut blocks)?;
     doc.load(data, &blocks, &mut contexts)?;
     doc.build(data, &mut contexts)
+}
+
+/// A texture out of its images, each giving the channels it is declared
+/// to give (luminance as red, green and blue; alpha from a picture
+/// without one its grey), those the texture's kind lacks left opaque
+/// white. An image that cannot be read, or of another size than the
+/// first read, is left out; a texture without any is an error.
+fn compose(declaration: &TextureDeclaration, images: Vec<std::result::Result<crate::picture::Picture, String>>) -> std::result::Result<crate::scene3d::Texture, String> {
+    let mut size = None;
+    let mut rgba: Vec<u8> = Vec::new();
+    let mut first_error = None;
+    for (image, picture) in declaration.images.iter().zip(images) {
+        let p = match picture {
+            Ok(p) => p,
+            Err(e) => {
+                first_error.get_or_insert(e);
+                continue;
+            }
+        };
+        match size {
+            None => {
+                size = Some((p.width, p.height));
+                rgba = vec![255; p.rgba.len()];
+            }
+            Some(s) if s != (p.width, p.height) => {
+                first_error.get_or_insert(format!("its images differ in size ({} x {} and {} x {})", s.0, s.1, p.width, p.height));
+                continue;
+            }
+            Some(_) => {}
+        }
+        // What an image gives when it does not say: all it has.
+        let channels = match image.channels {
+            0 => CHANNEL_RED | CHANNEL_GREEN | CHANNEL_BLUE | if p.alpha { CHANNEL_ALPHA } else { 0 },
+            c => c,
+        };
+        for (out, px) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(p.rgba.as_chunks::<4>().0) {
+            let grey = if p.grey { px[0] } else { ((u32::from(px[0]) * 77 + u32::from(px[1]) * 150 + u32::from(px[2]) * 29) >> 8) as u8 };
+            if channels & CHANNEL_LUMINANCE != 0 {
+                *out = [grey, grey, grey, out[3]];
+            }
+            if channels & CHANNEL_RED != 0 {
+                out[0] = px[0];
+            }
+            if channels & CHANNEL_GREEN != 0 {
+                out[1] = px[1];
+            }
+            if channels & CHANNEL_BLUE != 0 {
+                out[2] = px[2];
+            }
+            if channels & CHANNEL_ALPHA != 0 {
+                out[3] = if p.alpha { px[3] } else { grey };
+            }
+        }
+    }
+    let Some((width, height)) = size else {
+        return Err(first_error.unwrap_or_else(|| "it has no images".into()));
+    };
+    match declaration.kind {
+        TEXTURE_RGB | TEXTURE_LUMINANCE => rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255),
+        TEXTURE_ALPHA => rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[..3].fill(255)),
+        TEXTURE_RGBA | TEXTURE_LUMINANCE_ALPHA => {}
+        _ => {}
+    }
+    // Rows from the bottom, as V counts.
+    let row = width as usize * 4;
+    let flipped: Vec<u8> = rgba.chunks_exact(row).rev().flatten().copied().collect();
+    let alpha = flipped.as_chunks::<4>().0.iter().any(|p| p[3] < 255);
+    Ok(crate::scene3d::Texture { width, height, rgba: flipped, alpha })
+}
+
+/// A layer's blend function. ECMA-363 (9.8.3.10.3) numbers them multiply
+/// 0, add 1, replace 2, blend 3; the reference implementation, which wrote
+/// the files in circulation, replace 0, add 1, multiply 2, blend 3: its
+/// numbers are followed (Caly.Rendering.Scene3D's finding).
+fn blend_of(code: u8) -> Blend {
+    match code {
+        0 => Blend::Replace,
+        1 => Blend::Add,
+        3 => Blend::Mix,
+        _ => Blend::Multiply,
+    }
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<u32> {
@@ -230,10 +366,40 @@ impl Document {
                     let channels = r.u32()? & 0xFF;
                     r.u32()?; // alpha texture channels
                     let material = r.string()?;
+                    // A layer each channel; the intensity follows the
+                    // texture's name.
+                    let mut layers = Vec::with_capacity(channels.count_ones() as usize);
+                    for _ in 0..channels.count_ones() {
+                        let texture = r.string()?;
+                        let (intensity, blend, source, constant, mode) = (r.f32()?, r.u8()?, r.u8()?, r.f32()?, r.u8()?);
+                        let mut transform: Mat4 = [0.0; 16];
+                        r.f32s(&mut transform)?;
+                        r.f32s(&mut [0f32; 16])?; // the wrap transform, for generated coordinates
+                        let repeat = r.u8()?;
+                        if !transform.iter().all(|v| v.is_finite()) {
+                            transform = IDENTITY;
+                        }
+                        layers.push((texture, LayerDeclaration { intensity, blend, source, constant, mode, transform, repeat }));
+                    }
                     if !self.shaders.contains_key(&name) {
                         self.shader_order.push(name.clone());
                     }
-                    self.shaders.insert(name, Shader { material, vertex_colors: attributes & SHADER_USE_VERTEX_COLOR != 0, textured: channels != 0 });
+                    self.shaders.insert(name, Shader { material, vertex_colors: attributes & SHADER_USE_VERTEX_COLOR != 0, layers });
+                }
+                TEXTURE_DECLARATION => self.texture_declaration(&mut r)?,
+                TEXTURE_CONTINUATION => {
+                    let name = r.string()?;
+                    let image = r.u32()?;
+                    // The rest of the block is the image's data as it is.
+                    let consumed = block.len - r.remaining_bytes() as usize;
+                    let len = block.len - consumed;
+                    self.texture_bytes += len;
+                    if self.texture_bytes > MAX_TEXTURE_BYTES {
+                        return Err(Error::Limit("the U3D file's textures are larger than the limit allows".into()));
+                    }
+                    if len > 0 {
+                        self.texture_chunks.push((name, image, block.start + consumed, len));
+                    }
                 }
                 SHADING_MODIFIER => {
                     let name = r.string()?;
@@ -283,7 +449,6 @@ impl Document {
                 POINT_SET_CONTINUATION | LINE_SET_CONTINUATION => {
                     self.set_blocks.entry(r.string()?).or_default().push(block);
                 }
-                TEXTURE_DECLARATION | TEXTURE_CONTINUATION => *self.skipped.entry("textures").or_default() += 1,
                 ANIMATION_MODIFIER | MOTION_RESOURCE | BONE_WEIGHT_MODIFIER => *self.skipped.entry("animation").or_default() += 1,
                 FILE_REFERENCE => *self.skipped.entry("references to other files").or_default() += 1,
                 NEW_OBJECT_TYPE => *self.skipped.entry("extensions").or_default() += 1,
@@ -358,9 +523,79 @@ impl Document {
             }
             r.f32s(&mut quant)?;
         }
-        let declaration = Declaration { name: name.clone(), exclude_normals: attributes & 1 != 0, shadings, position_quant: quant[0], normal_quant: quant[1], diffuse_quant: quant[3] };
+        let declaration = Declaration { name: name.clone(), exclude_normals: attributes & 1 != 0, shadings, position_quant: quant[0], normal_quant: quant[1], tex_quant: quant[2], diffuse_quant: quant[3] };
         self.meshes.insert(name, declaration);
         Ok(())
+    }
+
+    /// 9.8.5.1: the size is the images' own.
+    fn texture_declaration(&mut self, r: &mut Bits) -> Result<()> {
+        let name = r.string()?;
+        r.u32()?; // height
+        r.u32()?; // width
+        let kind = r.u8()?;
+        let count = r.u32()?;
+        // An image costs at least its two types, its attributes and a count.
+        if u64::from(count) > r.remaining_bytes() / 8 {
+            return Err(Error::Truncated(format!("U3D texture '{name}' declares more images than its block holds")));
+        }
+        let mut images = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let (compression, channels, attributes) = (r.u8()?, r.u8()?, r.u16()?);
+            let external = attributes & 1 != 0;
+            if external {
+                let urls = r.u32()?;
+                if u64::from(urls) > r.remaining_bytes() / 2 {
+                    return Err(Error::Truncated(format!("U3D texture '{name}' declares more locations than its block holds")));
+                }
+                for _ in 0..urls {
+                    r.string()?;
+                }
+            } else {
+                r.u32()?; // the byte count: the continuations say how many there are
+            }
+            images.push(ImageDeclaration { compression, channels: channels & 0x1F, external });
+        }
+        self.textures.insert(name, TextureDeclaration { kind, images });
+        Ok(())
+    }
+
+    /// The scene's textures, by the declared name; what cannot be shown
+    /// said in `notes`.
+    fn textures(&self, data: &[u8], scene: &mut Scene, notes: &mut Vec<String>) -> HashMap<&str, usize> {
+        let mut chunks: HashMap<(&str, u32), Vec<&[u8]>> = HashMap::new();
+        for (name, image, start, len) in &self.texture_chunks {
+            chunks.entry((name.as_str(), *image)).or_default().push(&data[*start..*start + *len]);
+        }
+        let mut out = HashMap::new();
+        let mut names: Vec<&String> = self.textures.keys().collect();
+        names.sort();
+        for name in names {
+            let declaration = &self.textures[name];
+            let images: Vec<std::result::Result<crate::picture::Picture, String>> = declaration
+                .images
+                .iter()
+                .enumerate()
+                .map(|(i, image)| {
+                    if image.external {
+                        return Err("its image is in another file".into());
+                    }
+                    if !matches!(image.compression, 1 | 2) {
+                        return Err(format!("its image is compressed as {} (only JPEG and PNG are read)", image.compression));
+                    }
+                    let parts = chunks.get(&(name.as_str(), i as u32)).ok_or("its image has no data")?;
+                    crate::picture::decode(&parts.concat())
+                })
+                .collect();
+            match compose(declaration, images) {
+                Ok(t) => {
+                    out.insert(name.as_str(), scene.textures.len());
+                    scene.textures.push(t);
+                }
+                Err(e) => notes.push(format!("texture '{name}' is not shown: {e}")),
+            }
+        }
+        out
     }
 
     fn build(&self, data: &[u8], contexts: &mut Contexts) -> Result<Scene> {
@@ -368,10 +603,12 @@ impl Document {
         // Material 0: what anything without a shader shows.
         scene.materials.push(Material::default());
         let mut shader_material: HashMap<&str, usize> = HashMap::new();
-        let mut textured = false;
+        let mut notes: Vec<String> = Vec::new();
+        let textures = self.textures(data, &mut scene, &mut notes);
+        let mut generated = 0;
+        let mut beyond = 0;
         for name in &self.shader_order {
             let shader = &self.shaders[name];
-            textured |= shader.textured;
             let mut m = match self.materials.get(&shader.material) {
                 Some(r) => Material {
                     ambient: r.ambient,
@@ -381,15 +618,41 @@ impl Document {
                     opacity: if r.opacity.is_finite() { r.opacity.clamp(0.0, 1.0) } else { 1.0 },
                     reflectivity: if r.reflectivity.is_finite() { r.reflectivity.clamp(0.0, 1.0) } else { 0.0 },
                     vertex_colors: false,
+                    layers: Default::default(),
                 },
                 None => Material::default(),
             };
             m.vertex_colors = shader.vertex_colors;
+            // The layers whose texture is there, on the mesh's coordinates.
+            let mut laid = shader.layers.iter().filter_map(|(texture, l)| {
+                let &texture = textures.get(texture.as_str())?;
+                if l.mode != 0 {
+                    generated += 1;
+                    return None;
+                }
+                Some(TextureLayer {
+                    texture,
+                    blend: blend_of(l.blend),
+                    intensity: if l.intensity.is_finite() { l.intensity.max(0.0) } else { 1.0 },
+                    constant: (l.source == 1).then_some(if l.constant.is_finite() { l.constant.clamp(0.0, 1.0) } else { 1.0 }),
+                    repeat: [l.repeat & 1 != 0, l.repeat & 2 != 0],
+                    transform: l.transform,
+                })
+            });
+            for slot in &mut m.layers {
+                *slot = laid.next();
+            }
+            beyond += laid.count();
             shader_material.insert(name, scene.materials.len());
             scene.materials.push(m);
         }
+        if generated > 0 {
+            notes.push(format!("{generated} texture layers with coordinates made from the geometry are not shown"));
+        }
+        if beyond > 0 {
+            notes.push(format!("{beyond} texture layers past the first {MAX_TEXTURE_LAYERS} of a shader are not shown"));
+        }
 
-        let mut notes: Vec<String> = Vec::new();
         self.reject_cycles()?;
         // The children of each node in declaration order; the world is the empty name.
         let mut children: HashMap<&str, Vec<(&NodeDeclaration, Option<usize>)>> = HashMap::new();
@@ -471,9 +734,6 @@ impl Document {
                 }
             }
         }
-        if textured || self.skipped.contains_key("textures") {
-            notes.push("textures are not shown".into());
-        }
         for (what, count) in not_drawn {
             notes.push(format!("{count} {what} are not shown"));
         }
@@ -481,9 +741,7 @@ impl Document {
             notes.push(format!("model resources not in the file: {}", missing.join(", ")));
         }
         for (what, count) in &self.skipped {
-            if *what != "textures" {
-                notes.push(format!("{count} blocks of {what} skipped"));
-            }
+            notes.push(format!("{count} blocks of {what} skipped"));
         }
         scene.notes = notes;
         Ok(scene)
@@ -595,7 +853,19 @@ mod tests {
             let Ok(data) = std::fs::read(&path) else { continue };
             let started = std::time::Instant::now();
             match scene_of(&data) {
-                Ok(s) => eprintln!("{}: {} meshes, {} nodes, {} materials, {} triangles, bounds {:?}, notes {:?} ({:?})", path.file_name().unwrap().to_string_lossy(), s.meshes.len(), s.nodes.len(), s.materials.len(), s.triangle_count(), s.bounds(), s.notes, started.elapsed()),
+                Ok(s) => eprintln!(
+                    "{}: {} meshes, {} nodes, {} materials, {} triangles, textures {:?}, layers {:?}, bounds {:?}, notes {:?} ({:?})",
+                    path.file_name().unwrap().to_string_lossy(),
+                    s.meshes.len(),
+                    s.nodes.len(),
+                    s.materials.len(),
+                    s.triangle_count(),
+                    s.textures.iter().map(|t| (t.width, t.height, t.alpha)).collect::<Vec<_>>(),
+                    s.materials.iter().map(|m| m.textures().map(|l| (l.texture, l.blend, l.intensity, l.constant, l.repeat)).collect::<Vec<_>>()).filter(|l| !l.is_empty()).collect::<Vec<_>>(),
+                    s.bounds(),
+                    s.notes,
+                    started.elapsed()
+                ),
                 Err(e) => eprintln!("{}: {e}", path.file_name().unwrap().to_string_lossy()),
             }
         }
@@ -631,6 +901,69 @@ mod tests {
         let open = start + text[start..].find('{').unwrap() + 1;
         let close = open + text[open..].find('}').unwrap();
         text[open..close].split_whitespace().filter_map(|w| w.parse().ok()).collect()
+    }
+
+    /// The reference converter's textured meshes against the IDTF text they
+    /// were made from: each vertex's texture coordinates are those a face
+    /// of the source gives at its position (base meshes and progressive
+    /// detail alike), and the textures are read.
+    #[test]
+    fn texture_coordinates_are_those_of_their_source() {
+        for name in ["plane64x64", "plane64x64_base", "shading_alpha", "TextureLayers", "ColorChannels"] {
+            let dir = "u3d-src/u3d-master/Samples/TestScenes";
+            let (Some(data), Some(idtf)) = (sample(&format!("{dir}/{name}.u3d")), sample(&format!("{dir}/{name}.idtf"))) else { continue };
+            let idtf = String::from_utf8_lossy(&idtf);
+            let corners: Vec<usize> = idtf_numbers(&idtf, 0, "MESH_FACE_POSITION_LIST").iter().map(|&v| v as usize).collect();
+            let positions = idtf_numbers(&idtf, 0, "MODEL_POSITION_LIST");
+            let coords = idtf_numbers(&idtf, 0, "MODEL_TEXTURE_COORD_LIST");
+            let list = idtf.find("MESH_FACE_TEXTURE_COORD_LIST").unwrap();
+            let tex: Vec<usize> = idtf[list..]
+                .lines()
+                .filter(|l| l.contains("TEXTURE_LAYER 0 TEX_COORD:"))
+                .take(corners.len() / 3)
+                .flat_map(|l| l.split(':').nth(1).unwrap().split_whitespace().map(|w| w.parse::<usize>().unwrap()).collect::<Vec<_>>())
+                .collect();
+            assert_eq!(tex.len(), corners.len(), "{name}");
+            // The source's corners by position, in cells of 1.
+            type Corner = ([f64; 3], [f64; 2]);
+            let mut cells: HashMap<[i64; 3], Vec<Corner>> = HashMap::new();
+            for (&p, &t) in corners.iter().zip(&tex) {
+                let at = [positions[p * 3], positions[p * 3 + 1], positions[p * 3 + 2]];
+                cells.entry(at.map(|v| v.floor() as i64)).or_default().push((at, [coords[t * 4], coords[t * 4 + 1]]));
+            }
+            let scene = scene_of(&data).unwrap();
+            assert!(!scene.textures.is_empty() && scene.materials.iter().any(|m| m.textures().count() > 0), "{name}: {:?}", scene.notes);
+            let mesh = &scene.meshes[0];
+            assert_eq!(mesh.uvs.len(), mesh.positions.len(), "{name}");
+            for (p, uv) in mesh.positions.iter().zip(&mesh.uvs) {
+                let p = p.map(f64::from);
+                let cell = p.map(|v| v.floor() as i64);
+                let found = (0..27).any(|n| {
+                    let key = [cell[0] + n % 3 - 1, cell[1] + n / 3 % 3 - 1, cell[2] + n / 9 - 1];
+                    cells.get(&key).is_some_and(|list| list.iter().any(|(q, t)| (0..3).all(|k| (q[k] - p[k]).abs() < 0.01) && (t[0] - f64::from(uv[0])).abs() < 1e-3 && (t[1] - f64::from(uv[1])).abs() < 1e-3))
+                });
+                assert!(found, "{name}: no face of the source has {uv:?} at {p:?}");
+            }
+        }
+    }
+
+    /// A texture of two images: the colours of one, the alpha of the other
+    /// (a grey picture), the rows turned to count from the bottom.
+    #[test]
+    fn a_texture_takes_each_channel_from_its_image() {
+        use crate::picture::Picture;
+        let image = |compression, channels| ImageDeclaration { compression, channels, external: false };
+        let declaration = TextureDeclaration { kind: TEXTURE_RGBA, images: vec![image(1, CHANNEL_RED | CHANNEL_GREEN | CHANNEL_BLUE), image(2, CHANNEL_ALPHA)] };
+        let colours = Picture { width: 1, height: 2, rgba: vec![1, 2, 3, 255, 4, 5, 6, 255], grey: false, alpha: false };
+        let alpha = Picture { width: 1, height: 2, rgba: vec![7, 7, 7, 255, 8, 8, 8, 255], grey: true, alpha: false };
+        let t = compose(&declaration, vec![Ok(colours), Ok(alpha)]).unwrap();
+        assert_eq!((t.width, t.height, t.alpha), (1, 2, true));
+        assert_eq!(t.rgba, vec![4, 5, 6, 8, 1, 2, 3, 7]);
+        // An RGB texture is opaque, whatever its images; one without an image read is none.
+        let rgb = TextureDeclaration { kind: TEXTURE_RGB, ..declaration };
+        let half = Picture { width: 1, height: 1, rgba: vec![9, 9, 9, 100], grey: false, alpha: true };
+        assert_eq!(compose(&rgb, vec![Ok(half), Err("no data".into())]).unwrap().rgba, vec![9, 9, 9, 255]);
+        assert!(compose(&rgb, vec![Err("no data".into()), Err("no data".into())]).is_err());
     }
 
     /// The reference converter's line and point sets against the IDTF text

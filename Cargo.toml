@@ -43,6 +43,8 @@ png = "0.18"
 # Deflate for the export's ZIP archives (.docx and .pptx are ZIP files);
 # already in the tree through png.
 flate2 = "1"
+# The JPEG pictures of 3D textures (picture.rs); PNG goes through png.
+zune-jpeg = "0.5"
 log = "0.4"
 env_logger = "0.11"
 

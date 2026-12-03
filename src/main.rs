@@ -40,6 +40,7 @@ mod icon;
 mod layout;
 mod pdf3d;
 mod pdfium;
+mod picture;
 mod pixels;
 #[allow(dead_code)]
 mod prc;
